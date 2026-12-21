@@ -24,8 +24,9 @@ export function calculerSeries(points, ground = null, demi = 5) {
   const s = { t: points.map((p) => p.t), dist: new Array(n).fill(0), alt: points.map((p) => p.alt), ground: ground || vide(), agl: vide(), gs: vide(), vs: vide(), trackDeg: vide(), gap: new Array(n).fill(false), xtk: vide(), altDev: vide() };
   const trou = n > 1 && s.t[0] !== null ? Math.max(TROU, 4 * mediane(s.t.slice(1).map((t, i) => t - s.t[i]))) : TROU;
   for (let i = 1; i < n; i++) {
-    s.dist[i] = s.dist[i - 1] + distance(points[i - 1], points[i]);
-    s.gap[i] = s.t[i] !== null && s.t[i] - s.t[i - 1] > trou;
+    // Un saut impossible gardé par trace.js (`saut`) n'est pas une distance volée.
+    s.dist[i] = s.dist[i - 1] + (points[i].saut ? 0 : distance(points[i - 1], points[i]));
+    s.gap[i] = s.t[i] !== null && (points[i].saut === true || s.t[i] - s.t[i - 1] > trou);
   }
   for (let i = 0; i < n; i++) if (s.alt[i] !== null && s.ground[i] !== null) s.agl[i] = s.alt[i] - s.ground[i];
   if (!n || s.t[0] === null) return s;
