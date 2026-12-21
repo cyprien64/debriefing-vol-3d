@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { lireFichier, nettoyer } from '../js/trace.js';
 import { voler, avancer, enTrace, enGpx } from './fabrique.js';
 import { analyser } from '../js/analyse.js';
-import { ERREURS } from '../js/textes.js';
+import { ERREURS, avertissement } from '../js/textes.js';
 const pres = (a, b, e = 1e-6) => assert.ok(Math.abs(a - b) <= e, `${a} ≠ ${b}`);
 
 test('GPX : trace, route et entités XML', () => {
@@ -98,6 +98,7 @@ test('Nettoyage : cinq altitudes fausses de suite deviennent null', () => {
 test('Plusieurs vols dans un fichier : ouvert, avec un avertissement', () => {
   const un = volTest(), r = lireFichier(enGpx([0, 2, 4].flatMap((d) => un.map((p) => ({ ...p, t: p.t + d * 86400 }))))).track;
   assert.equal(r.points.length, 3 * un.length); assert.deepEqual(r.warnings.find((w) => w.code === 'plusieursVols').data, { nombre: 3 });
+  assert.match(avertissement('plusieursVols', { nombre: 3 }), /3 vols/);
 });
 test('Nettoyage : une courte fin de trace après un saut est gardée', () => {
   const pts = volTest(), n = pts.length, r = nettoyer(pts.map((p, i) => (i >= n - 8 ? { ...p, lat: p.lat + 0.2 } : p)));
