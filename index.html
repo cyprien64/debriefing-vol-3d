@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Débriefing de vol 3D</title>
+<meta name="description" content="Revois ton vol en 3D sur le relief et compare-le à ta navigation prévue. Ton fichier reste dans ton navigateur.">
+<meta name="theme-color" content="#0b1622">
+<link rel="icon" href="icons/icone.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<script src="js/theme.js"></script>
+<link rel="stylesheet" href="lib/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<!-- data-ecran : accueil | debriefing. data-pose="oui" pendant la pose des points sur la carte. -->
+<body data-ecran="accueil">
+<a class="evitement" href="#contenu">Aller au contenu</a>
+
+<header class="entete">
+  <p class="marque">Débriefing de vol 3D</p>
+  <div class="vol" data-visible="debriefing">
+    <h1 id="nom-vol"></h1>
+    <span id="badge-invente" class="badge" hidden>vol inventé</span>
+  </div>
+  <nav class="actions" data-visible="debriefing" aria-label="Actions sur le vol">
+    <button class="btn" type="button" id="btn-nav">Nav prévue</button>
+    <button class="btn" type="button" id="btn-reglages">Réglages</button>
+    <button class="btn" type="button" id="btn-autre">Autre trace</button>
+  </nav>
+  <button type="button" id="btn-theme" class="btn icone" aria-label="Changer de thème" onclick="basculerTheme()"><svg class="ico" aria-hidden="true"><use href="icons/icones.svg#theme"/></svg></button>
+</header>
+
+<!-- Messages : textes dans js/textes.js (erreurs, avertissements) -->
+<div id="message" class="message carte" role="alert" hidden>
+  <p><strong id="message-titre"></strong> <span id="message-texte"></span></p>
+  <button type="button" id="message-fermer" class="btn icone" aria-label="Fermer"><svg class="ico" aria-hidden="true"><use href="icons/icones.svg#fermer"/></svg></button>
+</div>
+<div id="chargement" class="chargement" role="status" hidden><p id="chargement-texte">Lecture de la trace…</p></div>
+
+<main id="contenu" tabindex="-1">
+
+<section id="accueil" class="accueil" data-visible="accueil" aria-labelledby="titre-accueil">
+  <h1 id="titre-accueil">Revois ton vol en 3D</h1>
+  <p class="intro">Importe la trace GPS de ton vol. Tu la retrouves sur le relief, avec les écarts par rapport à ta navigation prévue.</p>
+  <div id="depot" class="depot">
+    <button type="button" id="btn-importer" class="btn principal">Importer une trace</button>
+    <!-- Pas d'attribut accept : iOS peut griser les .igc et .gpx. Le tri se fait à la lecture. -->
+    <input type="file" id="fichier-trace" hidden aria-label="Fichier de la trace GPS">
+    <p class="aide">Fichier GPX, KML, IGC ou CSV. <span class="souris">Tu peux aussi le glisser ici.</span></p>
+  </div>
+  <button class="btn" type="button" id="btn-demo">Essayer avec un vol inventé</button>
+  <p class="vie-privee">Ton fichier reste dans ton navigateur : le site ne l'envoie à personne. Les fournisseurs de cartes peuvent seulement deviner où tu as volé.</p>
+  <details>
+    <summary>Ce que voient les fournisseurs de cartes</summary>
+    <p>Le relief vient d'un serveur d'Amazon, le fond de carte de l'IGN. Ton navigateur leur demande les morceaux de carte situés sous ton trajet. Ils peuvent donc deviner la zone et le couloir survolés. Ils ne reçoivent ni ton fichier, ni les heures du vol, ni les altitudes.</p>
+  </details>
+  <p class="limite">Outil d'entraînement et d'analyse. Il ne remplace aucun document officiel.</p>
+</section>
+
+<!-- Ordre du DOM = ordre sur iPhone : vue 3D, profil, puis rubriques. Vue et profil restent visibles ensemble. -->
+<section id="debriefing" class="debriefing" data-visible="debriefing" aria-label="Débriefing du vol">
+
+  <div class="scene">
+    <div id="vue3d" class="vue3d" role="region" aria-label="Vue 3D du vol sur le relief"></div>
+    <p id="vue3d-secours" class="secours" hidden></p>
+    <div class="segments cameras" role="group" aria-label="Caméra">
+      <button type="button" data-camera="libre" aria-pressed="true">Libre</button>
+      <button type="button" data-camera="suivi" aria-pressed="false">Suivre</button>
+      <button type="button" data-camera="dessus" aria-pressed="false">Dessus</button>
+    </div>
+    <button class="btn" type="button" id="btn-cadrer">Tout voir</button>
+    <details class="options-carte flottant">
+      <summary>Carte</summary>
+      <label for="fond">Fond</label>
+      <select class="champ" id="fond">
+        <option value="photo">Photo IGN</option>
+        <option value="oaci">Carte OACI</option>
+        <option value="relief">Relief seul</option>
+      </select>
+      <label for="exageration">Hauteur du relief</label>
+      <select class="champ" id="exageration">
+        <option value="1">Réelle (×1)</option>
+        <option value="1.5">×1,5</option>
+        <option value="2">×2</option>
+      </select>
+    </details>
+    <ul class="legende" id="legende" aria-label="Légende">
+      <li><svg viewBox="0 0 30 12" aria-hidden="true"><path class="trait reel" d="M0 6h30"/></svg>Trajet réel</li>
+      <li id="legende-prevu" hidden><svg viewBox="0 0 30 12" aria-hidden="true"><path class="trait prevu" d="M0 6h30"/></svg>Route prévue</li>
+      <li id="legende-ecart" hidden><svg viewBox="0 0 30 12" aria-hidden="true"><path class="trait ecart" d="M0 6h30"/></svg>Hors de tes tolérances</li>
+      <li id="legende-trou" hidden><svg viewBox="0 0 30 12" aria-hidden="true"><path class="trait sans-gps" d="M0 6h30"/></svg>Signal GPS perdu</li>
+    </ul>
+    <!-- Pose des points de la nav prévue -->
+    <div id="barre-pose" class="barre-pose flottant" role="group" aria-label="Pose des points de la route" hidden>
+      <p id="pose-texte" role="status">Touche la carte pour poser le départ.</p>
+      <button class="btn" type="button" id="pose-annuler">Retirer le dernier</button>
+      <button class="btn" type="button" id="pose-abandon">Abandonner</button>
+      <button type="button" id="pose-fin" class="btn principal" disabled>Terminer</button>
+    </div>
+  </div>
+
+  <div class="zone-lecture" id="lecture">
+    <!-- #instant est posé par-dessus #profil : toucher le profil déplace l'avion, au doigt comme au clavier. -->
+    <div class="profil-cadre">
+      <canvas id="profil" aria-hidden="true"></canvas>
+      <input type="range" id="instant" min="0" max="0" step="1" value="0" aria-label="Moment du vol">
+      <p id="profil-vide" class="vide" hidden></p>
+    </div>
+    <div class="lecture commandes">
+      <button type="button" id="btn-lire" class="btn principal icone" aria-label="Lire le vol"><svg class="ico" aria-hidden="true"><use href="icons/icones.svg#lecture"/></svg></button>
+      <label class="lecteur-ecran" for="vitesse">Vitesse de lecture</label>
+      <select class="champ" id="vitesse">
+        <option value="1">×1</option>
+        <option value="10" selected>×10</option>
+        <option value="30">×30</option>
+        <option value="60">×60</option>
+      </select>
+      <label class="lecteur-ecran" for="grandeur">Courbe affichée</label>
+      <select class="champ" id="grandeur">
+        <option value="alt">Altitude</option>
+        <option value="gs">Vitesse sol</option>
+        <option value="vs">Vario</option>
+      </select>
+      <output id="valeurs" class="valeurs" for="instant"></output>
+    </div>
+  </div>
+
+  <div class="panneau">
+    <div class="segments onglets" role="tablist" aria-label="Rubriques du débriefing">
+      <button type="button" role="tab" id="onglet-retenir" aria-controls="p-retenir" aria-selected="true">À retenir</button>
+      <button type="button" role="tab" id="onglet-branches" aria-controls="p-branches" aria-selected="false" tabindex="-1">Branches</button>
+      <button type="button" role="tab" id="onglet-vent" aria-controls="p-vent" aria-selected="false" tabindex="-1">Vent</button>
+      <button type="button" role="tab" id="onglet-arrivees" aria-controls="p-arrivees" aria-selected="false" tabindex="-1">Arrivées</button>
+    </div>
+
+    <section id="p-retenir" role="tabpanel" aria-labelledby="onglet-retenir" tabindex="0">
+      <h2>À retenir</h2>
+      <p class="aide" id="retenir-aide">Touche un constat pour revoir ce moment.</p>
+      <ol id="liste-retenir" class="constats"></ol>
+      <p id="retenir-vide" class="vide" hidden></p>
+      <h2>Le vol en chiffres</h2>
+      <div id="chiffres" class="mesures"></div>
+      <p id="note-altitude" class="aide" hidden></p>
+      <ul id="avertissements" class="avertissements" hidden></ul>
+    </section>
+
+    <section id="p-branches" role="tabpanel" aria-labelledby="onglet-branches" tabindex="0" hidden>
+      <h2>Branches</h2>
+      <ol id="liste-branches" class="branches"></ol>
+      <p class="aide">Près des terrains (2,5 NM autour d'un décollage ou d'une arrivée), l'écart de route n'est pas compté : c'est le circuit.</p>
+      <div id="branches-vide" class="vide" hidden>
+        <p>Ajoute ta nav prévue pour comparer chaque branche : temps, écart de route et altitude.</p>
+        <button type="button" id="btn-nav-vide" class="btn principal">Ajouter la nav prévue</button>
+      </div>
+    </section>
+
+    <section id="p-vent" role="tabpanel" aria-labelledby="onglet-vent" tabindex="0" hidden>
+      <h2>Vent estimé</h2>
+      <p id="vent-valeur" class="grande-valeur"></p>
+      <p id="vent-fiabilite"></p>
+      <p id="vent-vide" class="vide" hidden></p>
+      <p class="aide">Calculé d'après ta vitesse sol sur plusieurs caps. C'est une moyenne sur le vol, pas une mesure météo.</p>
+    </section>
+
+    <section id="p-arrivees" role="tabpanel" aria-labelledby="onglet-arrivees" tabindex="0" hidden>
+      <h2>Arrivées</h2>
+      <ol id="liste-arrivees" class="arrivees"></ol>
+      <p id="arrivees-vide" class="vide" hidden></p>
+      <p class="aide">Repérées d'après la forme du trajet. Les noms de terrains viennent de OurAirports, une source non officielle.</p>
+    </section>
+  </div>
+</section>
+</main>
+
+<!-- Nav prévue -->
+<dialog id="dlg-nav" aria-labelledby="dlg-nav-titre">
+  <form id="form-nav" method="dialog">
+    <h2 id="dlg-nav-titre">Nav prévue</h2>
+    <p id="nav-etat" role="status">Aucune route pour l'instant.</p>
+    <div class="choix">
+      <button class="btn" type="button" id="btn-nav-fichier">Choisir un fichier</button>
+      <input type="file" id="fichier-nav" hidden aria-label="Fichier de la nav prévue">
+      <button class="btn" type="button" id="btn-nav-carte">Poser les points sur la carte</button>
+    </div>
+    <p class="aide">Le fichier GPX ou .fpl exporté par Aéro Météo convient. Il ne contient ni altitude ni vitesse : tu peux les ajouter ici.</p>
+    <label for="nav-altitude">Altitude prévue (ft), facultatif</label>
+    <input class="champ" type="number" id="nav-altitude" inputmode="numeric" min="0" step="100">
+    <label for="nav-vitesse">Vitesse sol prévue (kt), facultatif</label>
+    <input class="champ" type="number" id="nav-vitesse" inputmode="numeric" min="1" step="1">
+    <p id="nav-erreur" class="erreur" role="alert" hidden></p>
+    <div class="pied">
+      <button class="btn" type="button" id="btn-nav-retirer" hidden>Retirer la nav</button>
+      <button class="btn" type="button" data-fermer>Annuler</button>
+      <button type="submit" id="btn-nav-valider" class="btn principal" value="ok" disabled>Comparer</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Réglages. Champ vide = aucun repère affiché. -->
+<dialog id="dlg-reglages" aria-labelledby="dlg-reglages-titre">
+  <form id="form-reglages" method="dialog">
+    <h2 id="dlg-reglages-titre">Réglages</h2>
+    <fieldset>
+      <legend>Tes tolérances</legend>
+      <p class="aide">Ce sont tes repères, pas une norme. Laisse vide pour afficher seulement les mesures. Le temps n'est pas jugé quand la branche comprend un circuit.</p>
+      <label for="tol-route">Écart de route (NM)</label>
+      <input class="champ" type="number" id="tol-route" inputmode="decimal" min="0" step="0.1">
+      <label for="tol-altitude">Écart d'altitude (ft)</label>
+      <input class="champ" type="number" id="tol-altitude" inputmode="numeric" min="0" step="10">
+      <label for="tol-temps">Écart de temps par branche (min)</label>
+      <input class="champ" type="number" id="tol-temps" inputmode="numeric" min="0" step="1">
+    </fieldset>
+    <fieldset>
+      <legend>Altitude GPS</legend>
+      <label><input type="checkbox" id="caler-altitude" checked> Caler l'altitude sur le sol, au départ ou à l'arrivée</label>
+      <p id="correction-texte" class="aide"></p>
+    </fieldset>
+    <div class="pied">
+      <button class="btn" type="button" data-fermer>Annuler</button>
+      <button type="submit" class="btn principal" value="ok">Appliquer</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Fichier ambigu. Technique n'affiche que les blocs utiles. -->
+<dialog id="dlg-colonnes" aria-labelledby="dlg-colonnes-titre">
+  <form id="form-colonnes" method="dialog">
+    <h2 id="dlg-colonnes-titre">Aide-moi à lire ce fichier</h2>
+    <p id="colonnes-texte"></p>
+    <div id="bloc-colonnes" hidden>
+      <label for="col-lat">Latitude</label><select class="champ" id="col-lat"></select>
+      <label for="col-lon">Longitude</label><select class="champ" id="col-lon"></select>
+      <label for="col-heure">Heure</label><select class="champ" id="col-heure"></select>
+      <label for="col-alt">Altitude</label><select class="champ" id="col-alt"></select>
+    </div>
+    <div id="bloc-unite" hidden>
+      <label for="unite-alt">Unité de l'altitude</label>
+      <select class="champ" id="unite-alt"><option value="">À choisir</option><option value="m">Mètres</option><option value="ft">Pieds</option></select>
+    </div>
+    <div id="bloc-fuseau" hidden>
+      <label for="fuseau">Heures du fichier</label>
+      <select class="champ" id="fuseau"><option value="">À choisir</option><option value="utc">UTC</option><option value="local">Heure locale</option></select>
+    </div>
+    <p id="colonnes-erreur" class="erreur" role="alert" hidden></p>
+    <div class="pied">
+      <button class="btn" type="button" data-fermer>Annuler</button>
+      <button type="submit" class="btn principal" value="ok">Continuer</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Modèles : remplir avec textContent, jamais innerHTML (les noms viennent des fichiers). -->
+<template id="m-constat"><li><button type="button" class="constat"><strong data-c="titre"></strong><span data-c="detail"></span></button></li></template>
+<template id="m-branche"><li><button type="button" class="branche"><strong data-c="titre"></strong><span data-c="temps"></span><span data-c="route"></span><span data-c="altitude"></span></button></li></template>
+<template id="m-arrivee"><li><button type="button" class="arrivee"><strong data-c="titre"></strong><span data-c="circuit"></span><span data-c="finale"></span></button></li></template>
+<template id="m-chiffre"><div class="mesure"><span data-c="nom"></span><b data-c="valeur"></b></div></template>
+
+<noscript><p>Ce site a besoin de JavaScript pour lire ta trace.</p></noscript>
+</body>
+</html>

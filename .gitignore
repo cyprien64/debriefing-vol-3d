@@ -1,0 +1,8 @@
+node_modules/
+_site/
+.DS_Store
+# Traces personnelles : jamais dans le dépôt
+*.gpx
+*.igc
+*.kml
+*.kmz

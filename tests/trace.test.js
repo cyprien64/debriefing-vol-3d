@@ -1,0 +1,73 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { lireFichier, nettoyer } from '../js/trace.js';
+import { ERREURS } from '../js/textes.js';
+const pres = (a, b, e = 1e-6) => assert.ok(Math.abs(a - b) <= e, `${a} ≠ ${b}`);
+
+test('GPX : trace, route et entités XML', () => {
+  const r = lireFichier(`\uFEFF<?xml version="1.0"?><!-- x --><gpx xmlns:a="b"><rte><rtept lat="47" lon="-1"><name>A &amp; B</name></rtept><rtept lat="47.1" lon="-1"><name><![CDATA[C<D]]></name></rtept></rte>
+  <trk><trkseg><trkpt lat="47.0" lon="-1.0"><ele>100</ele><time>2026-06-01T09:00:00Z</time></trkpt><trkpt lon='-1.001' lat='47.0'><ele>101.5</ele><time>2026-06-01T09:00:02Z</time></trkpt></trkseg></trk></gpx>`);
+  assert.equal(r.track.source, 'GPX'); assert.equal(r.track.points.length, 2); assert.equal(r.track.points[1].alt, 101.5);
+  assert.equal(r.track.points[1].t - r.track.points[0].t, 2);
+  assert.deepEqual(r.plan.points.map((p) => p.name), ['A & B', 'C<D']);
+});
+test('GPX sans altitude ni heure : null, jamais 0', () => {
+  const r = lireFichier('<gpx><trk><trkseg><trkpt lat="47" lon="-1"/><trkpt lat="47.1" lon="-1"/></trkseg></trk></gpx>');
+  assert.equal(r.track.points[0].alt, null); assert.equal(r.track.points[0].t, null); assert.equal(r.track.warnings.map((w) => w.code).join(), 'sansHeure,sansAltitude');
+});
+test('IGC : coordonnées, minuit, altitude GPS absente', () => {
+  const r = lireFichier('AXXX001\r\nHFDTEDATE:010626,01\r\nB2359594730000N00130000WA0010000120\r\nB0000014730060N00130000WV0010100000\r\n', 'vol.igc');
+  assert.equal(r.track.points.length, 2); pres(r.track.points[0].lat, 47.5); pres(r.track.points[0].lon, -1.5); pres(r.track.points[1].lat, 47.501);
+  assert.equal(r.track.points[0].alt, 120); assert.equal(r.track.points[1].alt, 101);
+  assert.equal(new Date(r.track.points[1].t * 1000).toISOString(), '2026-06-02T00:00:01.000Z');
+});
+test('KML : gx:Track daté, et LineString sans heure', () => {
+  const r = lireFichier('<kml xmlns:gx="g"><gx:Track><when>2026-06-01T09:00:00Z</when><when>2026-06-01T09:00:05Z</when><gx:coord>-1 47 100</gx:coord><gx:coord>-1 47.001 110</gx:coord></gx:Track></kml>');
+  assert.equal(r.track.points.length, 2); assert.equal(r.track.points[1].alt, 110);
+  const l = lireFichier('<kml><LineString><coordinates>-1,47,100 -1,47.1,110</coordinates></LineString></kml>');
+  assert.equal(l.track.points[0].t, null); assert.equal(l.track.points[1].lat, 47.1);
+});
+test('CSV : pieds, virgule décimale, fichier Garmin', () => {
+  const r = lireFichier('x\nTimestamp,Latitude,Longitude,Altitude (ft)\n1780304400000,47,-1,1000\n1780304401000,47.0001,-1,1000\n');
+  pres(r.track.points[0].alt, 304.8); assert.equal(r.track.points[0].t, 1780304400);
+  const v = lireFichier('time;lat;lon;alt (m)\n2026-06-01T09:00:00Z;47,5;-1,5;100\n2026-06-01T09:00:01Z;47,5001;-1,5;100\n');
+  pres(v.track.points[0].lat, 47.5); assert.equal(v.track.points[0].alt, 100);
+  const g = lireFichier('#yyy-mm-dd, hh:mm:ss, hh:mm, degrees, degrees, ft msl\nLcl Date, Lcl Time, UTCOfst, Latitude, Longitude, AltMSL\n2026-06-01, 11:00:00, +02:00, 47.0, -1.0, 1000\n2026-06-01, 11:00:01, +02:00, 47.0001, -1.0, 1000\n');
+  assert.equal(new Date(g.track.points[0].t * 1000).toISOString(), '2026-06-01T09:00:00.000Z'); pres(g.track.points[0].alt, 304.8);
+});
+test('CSV ambigu : on demande, puis la réponse est appliquée', () => {
+  const s = 'time;lat;lon;alt\n2026-06-01 09:00:00;47,5;-1,5;1000\n2026-06-01 09:00:01;47,5001;-1,5;1000\n';
+  assert.deepEqual(lireFichier(s, 'a.csv').question, { colonnes: null, unite: true, fuseau: true });
+  const r = lireFichier(s, 'a.csv', { altUnit: 'ft', fuseau: 'utc' }); pres(r.track.points[0].alt, 304.8); assert.equal(r.track.points[0].t, Date.UTC(2026, 5, 1, 9) / 1000);
+  const x = 'aa,bb,cc\n47,-1,5\n47.001,-1,5\n';
+  assert.deepEqual(lireFichier(x).question.colonnes, ['aa', 'bb', 'cc']);
+  assert.equal(lireFichier(x, '', { cols: { lat: 0, lon: 1 } }).track.points.length, 2);
+});
+test('Plan .fpl : ordre de la route, aller-retour', () => {
+  const w = (id, la) => `<waypoint><identifier>${id}</identifier><lat>${la}</lat><lon>-1</lon></waypoint>`, p = (id) => `<route-point><waypoint-identifier>${id}</waypoint-identifier></route-point>`;
+  const r = lireFichier(`<flight-plan xmlns="x"><waypoint-table>${w('A', 47)}${w('B', 47.5)}</waypoint-table><route><route-name>A-A</route-name>${p('A')}${p('B')}${p('A')}</route></flight-plan>`);
+  assert.equal(r.track, null); assert.equal(r.plan.name, 'A-A'); assert.deepEqual(r.plan.points.map((x) => x.lat), [47, 47.5, 47]);
+});
+test('Fichiers refusés, avec un code connu de textes.js', () => {
+  const code = (s, c) => assert.throws(() => lireFichier(s), (e) => e.code === c && !!ERREURS[c]);
+  code('bonjour', 'format'); code('PK\u0003\u0004', 'kmz'); code('<gpx></gpx>', 'vide'); code('<gpx><trk><trkseg><trkpt lat="47" lon="-1"/></trkseg></trk></gpx>', 'court'); code('<gpx><trk><trkseg>', 'illisible'); code('', 'format');
+  code('<kml><LineString><coordinates>-1,47</coordinates></LineString></kml>', 'court');
+});
+test('GPX : traces successives réunies, sinon la plus longue', () => {
+  const k = (...p) => `<trk><trkseg>${p.map(([la, s]) => `<trkpt lat="${la}" lon="-1"><time>2026-06-01T09:00:${s}Z</time></trkpt>`).join('')}</trkseg></trk>`;
+  assert.equal(lireFichier(`<gpx>${k([47, '00'], [47.0001, '01'])}${k([47.0002, '02'], [47.0003, '03'])}</gpx>`).track.points.length, 4);
+  const r = lireFichier(`<gpx>${k([47, '00'], [47.0001, '05'])}${k([48, '01'], [48.0001, '02'], [48.0002, '03'])}</gpx>`).track;
+  assert.equal(r.points.length, 3); assert.equal(r.warnings[0].code, 'plusieursTraces');
+});
+test('Nettoyage : pic GPS isolé, doublon, ordre', () => {
+  const p = (t, la) => ({ t, lat: la, lon: -1, alt: 0 });
+  const n = nettoyer([p(2, 47.0008), p(0, 47), p(1, 47.0004), p(1, 47.0004), p(3, 48), p(4, 47.0016)]);
+  assert.deepEqual(n.points.map((x) => x.t), [0, 1, 2, 4]); assert.equal(n.incoherents, 1);
+});
+test('Nettoyage : deux faux points de suite, horloge de 1970, pic d\'altitude', () => {
+  const P = Array.from({ length: 60 }, (_, i) => ({ t: 1e9 + i, lat: 47 + i * 0.0004, lon: -1, alt: 300 + i }));
+  P[20] = { ...P[20], lat: 47.5 }; P[21] = { ...P[21], lat: 47.5 }; P[40] = { ...P[40], alt: 9000 };
+  const n = nettoyer([{ t: 0, lat: 47, lon: -1, alt: 300 }, ...P]);
+  assert.equal(n.points.length, 58); assert.equal(n.points[0].t, 1e9); assert.ok(n.points.every((p) => p.lat < 47.1 && (p.alt === null || p.alt < 400)));
+  assert.equal(n.points.filter((p) => p.alt === null).length, 1); assert.equal(n.incoherents, 4);
+});
