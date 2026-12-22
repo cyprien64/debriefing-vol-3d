@@ -69,6 +69,11 @@ for (const { nom, options } of ecrans) {
     await page.setInputFiles('#fichier-trace', { name: 'essai.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from(GPX) });
     await page.waitForFunction(() => document.querySelector('#nom-vol')?.textContent === 'essai'); await page.waitForTimeout(3000); await capture('5-import');
   });
+  for (const c of ['poursuite', 'cockpit', 'orbite', 'dessus', 'libre']) await etape(`moteur 3D, ${c}`, async () => {
+    if (c === 'poursuite') { await page.goto(`${URL_SITE}tests/moteur.html?t=840`); await page.waitForFunction(() => globalThis.banc?.vue.map.loaded()); }
+    await page.evaluate((x) => banc.camera(x), c); await page.waitForTimeout(6000); await capture(`6-moteur-${c}`);
+    const r = await page.evaluate(() => banc.mesurer(10, 4)); return `${r.ips} images/s en lecture ×10, pire image ${r.pire} ms`;
+  });
   await etape('aucune erreur dans la page', () => { verifier(!erreurs.length, [...new Set(erreurs)].slice(0, 6).join('\n')); });
   await contexte.close();
 }

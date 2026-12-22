@@ -1,5 +1,6 @@
 // Branchement de la page : import, débriefing, lecture, réglages. Les calculs sont dans analyse.js, les textes dans textes.js.
 import { lireFichier } from './trace.js';
+import { attitudes } from './attitude.js';
 import { analyser } from './analyse.js';
 import { altitudesSol } from './relief.js';
 import { ecartAngle, M_PAR_FT, M_PAR_NM, MS_PAR_KT } from './geo.js';
@@ -110,7 +111,7 @@ async function preparerVue() {
 // --- Calculs et affichage ---
 function calculer() {
   const { track, plan, ground, airfields } = vol, r = analyser(track, plan, { ground, airfields, calerAltitude: reglages.caler }), s = r.series;
-  vol.r = r;
+  vol.r = r; vol.att = attitudes(s);
   vol.x = track.hasTime ? s.t.map((t) => t - s.t[0]) : s.dist;
   const hors = (v, tol) => tol !== null && v !== null && Math.abs(v) > tol;
   vol.classes = s.gap.map((trou, i) => (trou ? 2 : hors(s.xtk[i], reglages.route) || hors(s.altDev[i], reglages.altitude) ? 1 : 0));
@@ -173,7 +174,7 @@ function allerA(x, dt = 0) {
   const i = trouver(instant), j = Math.min(vol.x.length - 1, i + 1), k = j > i ? (instant - vol.x[i]) / (vol.x[j] - vol.x[i] || 1) : 0, s = vol.r.series, P = vol.track.points;
   const m = (v) => (v[i] === null || v[j] === null ? v[i] ?? v[j] : v[i] + (v[j] - v[i]) * k);
   const c = s.trackDeg[i], cap = c === null ? s.trackDeg[j] : s.trackDeg[j] === null ? c : c + ecartAngle(c, s.trackDeg[j]) * k;
-  vue?.placer({ lat: P[i].lat + (P[j].lat - P[i].lat) * k, lon: P[i].lon + (P[j].lon - P[i].lon) * k, alt: m(vol.alt), sol: m(vol.sol), cap }, dt);
+  vue?.placer({ lat: P[i].lat + (P[j].lat - P[i].lat) * k, lon: P[i].lon + (P[j].lon - P[i].lon) * k, alt: m(vol.alt), sol: m(vol.sol), cap, roulis: m(vol.att.roulis), tangage: m(vol.att.tangage) }, dt);
   profil.placer(instant, m(s[$('grandeur').value]));
   const t = performance.now();
   if (dt && t - dernierTexte < 100) return; // les textes n'ont pas besoin de 60 mises à jour par seconde
@@ -211,7 +212,7 @@ $('grandeur').onchange = (e) => { profil.grandeur(e.target.value); profilVide();
 function choisirCamera(c) { camera = c; tous('[data-camera]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.camera === c)); }
 tous('[data-camera]').forEach((b) => { b.onclick = () => {
   choisirCamera(b.dataset.camera); if (!vue || !vol) return;
-  const i = trouver(instant), p = vol.track.points[i]; vue.camera(camera, { ...p, alt: vol.alt[i], cap: vol.r.series.trackDeg[i] });
+  const i = trouver(instant), p = vol.track.points[i]; vue.camera(camera, { ...p, alt: vol.alt[i], cap: vol.r.series.trackDeg[i], roulis: vol.att.roulis[i], tangage: vol.att.tangage[i] });
 }; });
 $('btn-cadrer').onclick = () => { if (camera === 'suivi') { choisirCamera('libre'); vue?.camera('libre'); } vue?.cadrer(); };
 $('fond').onchange = (e) => { if (!vue) return; montrer('vue3d-secours', false); vue.fond(e.target.value); };

@@ -1,8 +1,9 @@
 // Vue 3D : MapLibre (fond, relief) et une couche WebGL pour la trace en altitude, le rideau et l'avion.
 import * as ml from '../lib/maplibre/maplibre-gl.mjs';
-import { LIGNES, OMBRE_SOL, RIDEAU, POSITION, ETIQUETTE, RELIEF, rvb } from './couleurs.js';
+import { LIGNES, OMBRE_SOL, RIDEAU, ETIQUETTE, RELIEF, AVION, CIEL, rvb } from './couleurs.js';
+import { maillage, axes, ENVERGURE } from './avion.js';
 import { URL_RELIEF, ATTRIBUTION_RELIEF } from './relief.js';
-import { ecartAngle } from './geo.js';
+import { ecartAngle, R_TERRE } from './geo.js';
 
 ml.setWorkerUrl(new URL('../lib/maplibre/maplibre-gl-worker.mjs', import.meta.url).href);
 
@@ -13,6 +14,8 @@ const FONDS = {
   photo: { tiles: [geopf('wmts?', 'ORTHOIMAGERY.ORTHOPHOTOS', 'normal', 'PM')], maxzoom: 18 },
   oaci: { tiles: [geopf('private/wmts?apikey=ign_scan_ws&', 'GEOGRAPHICALGRIDSYSTEMS.MAPS.SCAN-OACI', 'normal', 'PM_6_11')], minzoom: 6, maxzoom: 11 },
 };
+// Sous chaque fond, la même image en basse résolution : quelques tuiles suffisent, et on ne voit jamais de carré gris pendant le chargement.
+const LOIN = { photo: 10, oaci: 8 };
 const CLASSES = [LIGNES.reel, LIGNES.ecart, LIGNES.sansGps]; // numéro de classe d'un segment
 export const REEL = 0, ECART = 1, SANS_GPS = 2;
 const LEVER = 4; // m : la trace au sol ne doit pas se confondre avec le relief
@@ -25,12 +28,14 @@ function style() {
     sources: {
       relief: dem(), ombrage: dem(),
       ...Object.fromEntries(Object.entries(FONDS).map(([k, f]) => [k, { type: 'raster', tileSize: 256, attribution: IGN, ...f }])),
+      ...Object.fromEntries(Object.entries(LOIN).map(([k, z]) => [`${k}-loin`, { type: 'raster', tileSize: 256, ...FONDS[k], maxzoom: z }])),
       ombre: { type: 'geojson', data: vide }, prevu: { type: 'geojson', data: vide },
     },
+    sky: { 'sky-color': CIEL.ciel, 'horizon-color': CIEL.horizon, 'fog-color': CIEL.brume, 'sky-horizon-blend': 0.6, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.25, 'atmosphere-blend': 0 },
     layers: [
       { id: 'fond', type: 'background', paint: { 'background-color': RELIEF.fond } },
       { id: 'ombrage', type: 'hillshade', source: 'ombrage', paint: { 'hillshade-exaggeration': 0.6, 'hillshade-shadow-color': RELIEF.ombre, 'hillshade-highlight-color': RELIEF.lumiere, 'hillshade-accent-color': RELIEF.accent } },
-      ...Object.keys(FONDS).map((k) => ({ id: k, type: 'raster', source: k, layout: { visibility: 'none' }, paint: { 'raster-fade-duration': 0 } })),
+      ...Object.keys(FONDS).flatMap((k) => [`${k}-loin`, k]).map((k) => ({ id: k, type: 'raster', source: k, layout: { visibility: 'none' }, paint: { 'raster-fade-duration': k.endsWith('-loin') ? 0 : 200 } })),
       { id: 'ombre', type: 'line', source: 'ombre', layout: { 'line-join': 'round' }, paint: { 'line-color': OMBRE_SOL.couleur, 'line-width': OMBRE_SOL.largeur, 'line-opacity': OMBRE_SOL.opacite } },
       { id: 'prevu-lisere', type: 'line', source: 'prevu', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': LIGNES.prevu.lisere, 'line-width': LIGNES.prevu.largeurLisere } },
       { id: 'prevu', type: 'line', source: 'prevu', layout: { 'line-join': 'round' }, paint: { 'line-color': LIGNES.prevu.couleur, 'line-width': LIGNES.prevu.largeur, 'line-dasharray': LIGNES.prevu.tirets.map((t) => t / LIGNES.prevu.largeur) } },
@@ -77,24 +82,21 @@ in vec3 p; uniform mat4 m; uniform float haut;
 void main() { gl_Position = m * vec4(p.xy, p.z * haut, 1.); }`;
 const FS_RIDEAU = `#version 300 es
 precision mediump float; uniform vec4 couleur; out vec4 o; void main() { o = couleur; }`;
+// Avion en volume : m contient déjà sa position, son orientation et son échelle. `gonfle` dessine le contour sombre (coque agrandie).
 const VS_AVION = `#version 300 es
-in vec2 coin; uniform vec3 p; uniform mat4 m; uniform float haut, taille; uniform vec2 ecran; out vec2 v;
-void main() { v = coin * taille; vec4 P = m * vec4(p.xy, p.z * haut, 1.); gl_Position = vec4(P.xy + v / (ecran * .5) * P.w, P.z - .002 * P.w, P.w); }`;
-// Disque avec une silhouette d'avion : fuselage, aile, empennage (distances en fraction du rayon).
+in vec3 p, n; in float matiere; uniform mat4 m; uniform mat3 rot; uniform float gonfle; out vec3 N; out vec3 q; flat out int c;
+void main() { N = rot * n; q = p; c = int(matiere + .5); gl_Position = m * vec4(p + n * gonfle, 1.); }`;
 const FS_AVION = `#version 300 es
 precision highp float;
-in vec2 v; uniform float angle, rayon, contour; uniform vec3 fond, bord, avion; out vec4 o;
-float boite(vec2 p, vec2 c, vec2 t) { vec2 q = abs(p - c) - t; return max(q.x, q.y); }
+in vec3 N; in vec3 q; flat in int c; uniform vec3 couleurs[5]; uniform vec3 bande, contour; uniform bool plat; out vec4 o;
 void main() {
-  float r = length(v), R = rayon + contour;
-  if (r > R) discard;
-  float s = sin(angle), k = cos(angle);
-  vec2 q = vec2(k * v.x - s * v.y, s * v.x + k * v.y) / rayon;
-  float d = min(min(boite(q, vec2(0., 0.), vec2(.09, .68)), boite(q, vec2(0., .16), vec2(.68, .13))), boite(q, vec2(0., -.55), vec2(.3, .09)));
-  vec3 c = mix(avion, fond, smoothstep(-.04, .04, d));
-  c = mix(c, bord, smoothstep(rayon - .5, rayon + .5, r));
-  float f = clamp(R - r, 0., 1.);
-  o = vec4(c * f, f);
+  if (plat) { o = vec4(contour, 1.); return; }
+  if (c == 4) { o = vec4(couleurs[4], 1.) * .22; return; }
+  vec3 k = couleurs[c];
+  if (c == 0 && abs(q.x) > .12 && abs(q.x) < .55 && abs(q.z - .02 + q.y * .035) < .09) k = bande;
+  // Soleil fixe au sud-ouest, plus lumière du ciel : assez pour lire les volumes.
+  float l = .76 + .12 * N.z + .26 * max(0., dot(normalize(N), normalize(vec3(-.45, -.5, .75))));
+  o = vec4(k * min(l, 1.08), 1.);
 }`;
 
 function programme(gl, vs, fs) {
@@ -115,17 +117,18 @@ function programme(gl, vs, fs) {
 class CoucheTrace {
   id = 'trace'; type = 'custom'; renderingMode = '3d';
   haut = 1; donnees = null; avion = null; n = 0;
+  pres = false; cache = false; // caméra près de l'avion ; avion caché (cockpit)
   onAdd(map, gl) {
     this.map = map; this.gl = gl;
-    this.trait = programme(gl, VS_TRAIT, FS_TRAIT); this.rideau = programme(gl, VS_RIDEAU, FS_RIDEAU); this.disque = programme(gl, VS_AVION, FS_AVION);
+    this.trait = programme(gl, VS_TRAIT, FS_TRAIT); this.rideau = programme(gl, VS_RIDEAU, FS_RIDEAU); this.corps = programme(gl, VS_AVION, FS_AVION);
     this.coins = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.coins); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, -1, 1, -1, 0, 1, 1, 1]), gl.STATIC_DRAW);
-    this.carre = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.carre); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     this.bTrait = gl.createBuffer(); this.bRideau = gl.createBuffer(); this.bTige = gl.createBuffer();
     this.vaoTrait = this.vao(this.trait, this.bTrait); this.vaoTige = this.vao(this.trait, this.bTige);
     this.vaoRideau = gl.createVertexArray(); gl.bindVertexArray(this.vaoRideau); gl.bindBuffer(gl.ARRAY_BUFFER, this.bRideau);
     gl.enableVertexAttribArray(this.rideau.a('p')); gl.vertexAttribPointer(this.rideau.a('p'), 3, gl.FLOAT, false, 0, 0);
-    this.vaoDisque = gl.createVertexArray(); gl.bindVertexArray(this.vaoDisque); gl.bindBuffer(gl.ARRAY_BUFFER, this.carre);
-    gl.enableVertexAttribArray(this.disque.a('coin')); gl.vertexAttribPointer(this.disque.a('coin'), 2, gl.FLOAT, false, 0, 0);
+    this.maille = maillage(); this.vaoCorps = gl.createVertexArray(); gl.bindVertexArray(this.vaoCorps);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer()); gl.bufferData(gl.ARRAY_BUFFER, this.maille.sommets, gl.STATIC_DRAW);
+    for (const [n, t, o] of [['p', 3, 0], ['n', 3, 12], ['matiere', 1, 24]]) { const k = this.corps.a(n); gl.enableVertexAttribArray(k); gl.vertexAttribPointer(k, t, gl.FLOAT, false, 28, o); }
     gl.bindVertexArray(null);
     if (this.donnees) this.envoyer();
   }
@@ -158,7 +161,7 @@ class CoucheTrace {
   }
   placer(p) {
     const c = ml.MercatorCoordinate.fromLngLat([p.lon, p.lat], 0), k = c.meterInMercatorCoordinateUnits();
-    this.avion = { p: [c.x - this.o.x, c.y - this.o.y, (p.alt + LEVER) * k], sol: p.sol * k, cap: p.cap };
+    this.avion = { p: [c.x - this.o.x, c.y - this.o.y, (p.alt + LEVER) * k], sol: p.sol * k, k, cap: p.cap ?? this.avion?.cap ?? 0, roulis: p.roulis ?? 0, tangage: p.tangage ?? 0 };
   }
   render(gl, args) {
     if (!this.n) return;
@@ -170,7 +173,7 @@ class CoucheTrace {
     gl.depthMask(false);
     const commun = (q) => { gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.m, false, m); gl.uniform1f(q.u.haut, this.haut); if (q.u.ecran) gl.uniform2fv(q.u.ecran, ecran); };
     commun(this.rideau);
-    const q = RIDEAU.opacite; gl.uniform4fv(this.rideau.u.couleur, [...rvb(RIDEAU.couleur).map((x) => x * q), q]);
+    const q = this.pres ? RIDEAU.opacitePres : RIDEAU.opacite; gl.uniform4fv(this.rideau.u.couleur, [...rvb(this.pres ? RIDEAU.couleurPres : RIDEAU.couleur).map((x) => x * q), q]);
     gl.bindVertexArray(this.vaoRideau); gl.drawArrays(gl.TRIANGLES, 0, 6 * this.n);
     commun(this.trait); gl.uniform1f(this.trait.u.parMetre, parMetre);
     // Aucun trait n'écrit la profondeur : ses bords adoucis masqueraient le segment voisin.
@@ -183,39 +186,143 @@ class CoucheTrace {
     };
     passe(this.vaoTrait, this.n, true); passe(this.vaoTrait, this.n, false);
     const A = this.avion;
-    if (A) {
+    if (A && !this.pres) {
       gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, this.bTige);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([A.p[0], A.p[1], A.sol, ...A.p, 0, 0, REEL]), gl.DYNAMIC_DRAW);
       passe(this.vaoTige, 1, true, 0.6); passe(this.vaoTige, 1, false, 0.6);
-      // L'avion reste visible derrière une crête : sinon on perd le fil du vol.
-      gl.disable(gl.DEPTH_TEST); commun(this.disque);
-      const u = this.disque.u; gl.uniform3fv(u.p, A.p); gl.uniform1f(u.taille, POSITION.rayon + POSITION.largeurContour + 1); gl.uniform1f(u.rayon, POSITION.rayon); gl.uniform1f(u.contour, POSITION.largeurContour);
-      gl.uniform3fv(u.fond, rvb(POSITION.fond)); gl.uniform3fv(u.bord, rvb(POSITION.contour)); gl.uniform3fv(u.avion, rvb(POSITION.avion));
-      gl.uniform1f(u.angle, ((A.cap ?? 0) - this.map.getBearing()) * Math.PI / 180);
-      gl.bindVertexArray(this.vaoDisque); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
+    if (A && !this.cache) this.dessinerAvion(gl, M, A, ecran);
     gl.bindVertexArray(null); gl.depthMask(true);
   }
+  dessinerAvion(gl, M, A, ecran) {
+    const X = this.o.x + A.p[0], Y = this.o.y + A.p[1], Z = A.p[2] * this.haut;
+    const P = [0, 1, 2, 3].map((i) => M[i] * X + M[4 + i] * Y + M[8 + i] * Z + M[12 + i]);
+    if (P[3] <= 0) return;
+    // Pixels par mètre à la distance de l'avion : de loin, il est grossi pour rester visible.
+    const parMetre = Math.max(...[0, 4, 8].map((c) => Math.hypot(M[c] * ecran[0], M[c + 1] * ecran[1]))) * A.k / 2 / P[3];
+    const e = Math.max(2.2, Math.min(56, ecran[0] * 0.12) / (ENVERGURE * parMetre)), B = axes(A.cap, A.tangage, A.roulis), m = new Float32Array(16);
+    [B.droite, B.avant, B.haut].forEach((v, c) => { for (let i = 0; i < 4; i++) m[4 * c + i] = (M[i] * v[0] - M[4 + i] * v[1] + M[8 + i] * v[2]) * A.k * e; });
+    m.set(P, 12);
+    const q = this.corps, { nombre, debutHelice } = this.maille;
+    gl.useProgram(q.p); gl.uniformMatrix4fv(q.u.m, false, m); gl.uniformMatrix3fv(q.u.rot, false, [...B.droite, ...B.avant, ...B.haut]);
+    gl.uniform3fv(q.u.couleurs, [AVION.corps, AVION.aile, AVION.verriere, AVION.sombre, AVION.helice].flatMap(rvb)); gl.uniform3fv(q.u.bande, rvb(AVION.bande)); gl.uniform3fv(q.u.contour, rvb(AVION.contour));
+    // Tranche de profondeur réservée : l'avion passe devant le relief et la trace (sinon on le perd derrière une crête), mais ses faces se cachent entre elles.
+    gl.bindVertexArray(this.vaoCorps); gl.depthMask(true); gl.enable(gl.DEPTH_TEST); gl.depthRange(0, 0.01); gl.depthFunc(gl.ALWAYS);
+    gl.clearDepth(1); gl.clear(gl.DEPTH_BUFFER_BIT); gl.depthFunc(gl.LEQUAL);
+    gl.enable(gl.CULL_FACE); gl.cullFace(gl.FRONT); gl.uniform1i(q.u.plat, 1); gl.uniform1f(q.u.gonfle, 1.2 / (parMetre * e)); gl.drawArrays(gl.TRIANGLES, 0, debutHelice);
+    gl.disable(gl.CULL_FACE); gl.uniform1i(q.u.plat, 0); gl.uniform1f(q.u.gonfle, 0); gl.drawArrays(gl.TRIANGLES, 0, nombre);
+    gl.depthRange(0, 1);
+  }
+}
+
+// --- Caméras qui tiennent l'avion ---
+// Position de la caméra autour de l'avion : azimut depuis l'arrière (degrés), site au-dessus de l'horizon, distance en mètres, champ vertical.
+const MODES = {
+  poursuite: { azimut: 22, site: 12, distance: 78, champ: 42, vise: 6 },
+  orbite: { azimut: 60, site: 16, distance: 130, champ: 42, vise: 0, tour: 7 },
+  cockpit: { azimut: 0, site: 0, distance: 0, champ: 58, vise: 0 },
+};
+const RAD = Math.PI / 180, DUREE = 0.9; // s : passage d'une caméra à l'autre
+const borner = (x, a, b) => Math.max(a, Math.min(b, x));
+
+function creerCamera(map, trace) {
+  let mode = null, A = null, haut = 1, cap = null, roulis = 0, az = 0, site = 0, zoom = 1, passage = null, boucle = 0, dernier = 0, geste = null, tenu = 0;
+  const calme = matchMedia('(prefers-reduced-motion: reduce)');
+  const vers = (p, [x, y]) => [p.lon + x / R_TERRE / RAD / Math.cos(p.lat * RAD), p.lat + y / R_TERRE / RAD];
+  // Vecteurs est, nord, haut en mètres depuis l'avion : œil et point visé.
+  function voulue() {
+    const m = MODES[mode];
+    if (mode === 'cockpit') {
+      const c = (cap + az) * RAD, t = borner((A.tangage ?? 0) * 0.6 - 4 + site, -60, 40) * RAD;
+      return { oeil: [0, 0, 2], vise: [Math.sin(c) * Math.cos(t) * 600, Math.cos(c) * Math.cos(t) * 600, 2 + Math.sin(t) * 600], roulis: Math.abs(az) < 90 ? roulis * Math.cos(az * RAD) : 0, champ: m.champ };
+    }
+    const c = (cap + 180 + m.azimut + az) * RAD, s = borner(m.site + site, -10, 85) * RAD, d = m.distance * zoom;
+    return { oeil: [Math.sin(c) * Math.cos(s) * d, Math.cos(c) * Math.cos(s) * d, Math.sin(s) * d], vise: [0, 0, m.vise * zoom], roulis: 0, champ: m.champ };
+  }
+  // Caméra actuelle de la carte, dans le même repère, pour partir de là.
+  function actuelle() {
+    const c = map.getCenter(), h = map.getContainer().clientHeight, champ = map.getVerticalFieldOfView(), p = map.getPitch() * RAD, b = map.getBearing() * RAD;
+    const parMetre = 512 * 2 ** map.getZoom() / (2 * Math.PI * R_TERRE * Math.cos(c.lat * RAD)), d = 0.5 * h / Math.tan(champ * RAD / 2) / parMetre;
+    const x = (c.lng - A.lon) * RAD * Math.cos(A.lat * RAD) * R_TERRE, y = (c.lat - A.lat) * RAD * R_TERRE, z = map.getCenterElevation() - A.alt * haut;
+    return { vise: [x, y, z], oeil: [x - Math.sin(b) * Math.sin(p) * d, y - Math.cos(b) * Math.sin(p) * d, z + Math.cos(p) * d], roulis: map.getRoll(), champ };
+  }
+  function poser() {
+    let v = voulue();
+    if (passage) {
+      const x = passage.t, k = x * x * (3 - 2 * x), l = (a, b) => a + (b - a) * k, L = (a, b) => a.map((q, i) => l(q, b[i])), u = passage.de;
+      v = { oeil: L(u.oeil, v.oeil), vise: L(u.vise, v.vise), roulis: l(u.roulis, v.roulis), champ: l(u.champ, v.champ) };
+    }
+    const alt = A.alt * haut + 4, P = vers(A, v.oeil), sol = map.queryTerrainElevation(P);
+    // Jamais sous le relief.
+    const z = Math.max(alt + v.oeil[2], (sol ?? -500) + 6);
+    if (Math.abs(map.getVerticalFieldOfView() - v.champ) > 0.05) map.setVerticalFieldOfView(v.champ);
+    map.jumpTo({ ...map.calculateCameraOptionsFromTo(P, z, vers(A, v.vise), alt + v.vise[2]), roll: v.roulis });
+  }
+  function image(t) {
+    boucle = 0; if (!mode) return;
+    const dt = Math.min(0.1, (t - dernier) / 1000); dernier = t;
+    if (passage && (passage.t += dt / DUREE) >= 1) passage = null;
+    if (MODES[mode].tour && !geste && !calme.matches && t > tenu) az += MODES[mode].tour * dt;
+    poser(); suite();
+  }
+  function suite() { if (!boucle && mode && (passage || (MODES[mode].tour && !calme.matches))) boucle = requestAnimationFrame(image); }
+  // Gestes : un doigt tourne autour de l'avion, deux doigts ou la molette règlent la distance.
+  const cv = map.getCanvasContainer(), doigts = new Map(), regler = (f) => { zoom = borner(zoom * f, 0.35, 12); poser(); };
+  const ecart = () => { const [a, b] = [...doigts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  cv.addEventListener('pointerdown', (e) => { if (!mode || e.target.closest?.('button, a')) return; doigts.set(e.pointerId, { x: e.clientX, y: e.clientY }); geste = doigts.size > 1 ? ecart() : 1; cv.setPointerCapture?.(e.pointerId); });
+  cv.addEventListener('pointermove', (e) => {
+    const d = doigts.get(e.pointerId); if (!mode || !d) return;
+    const dx = e.clientX - d.x, dy = e.clientY - d.y; d.x = e.clientX; d.y = e.clientY;
+    if (doigts.size > 1) { const n = ecart(); if (n > 0) regler(geste / n); geste = n; return; }
+    const sens = mode === 'cockpit' ? -0.12 : 0.3; az += dx * sens; site = borner(site + dy * (mode === 'cockpit' ? 0.12 : 0.25), -60, 75); poser();
+  });
+  const fin = (e) => { if (!doigts.delete(e.pointerId)) return; geste = doigts.size ? 1 : null; tenu = performance.now() + 2500; suite(); };
+  cv.addEventListener('pointerup', fin); cv.addEventListener('pointercancel', fin);
+  cv.addEventListener('wheel', (e) => { if (!mode || mode === 'cockpit') return; e.preventDefault(); regler(Math.exp(borner(e.deltaY, -60, 60) * 0.004)); }, { passive: false });
+  const gestes = (oui) => { for (const g of ['dragPan', 'dragRotate', 'scrollZoom', 'touchZoomRotate', 'touchPitch', 'doubleClickZoom', 'keyboard', 'boxZoom']) map[g][oui ? 'enable' : 'disable'](); };
+  return {
+    avion(p, dt, h) {
+      A = p; haut = h; const but = p.cap ?? cap ?? 0;
+      cap = cap === null || !dt ? but : cap + ecartAngle(cap, but) * (1 - Math.exp(-dt * 2.2));
+      roulis = dt ? roulis + ((p.roulis ?? 0) - roulis) * (1 - Math.exp(-dt * 4)) : p.roulis ?? 0;
+      if (mode) poser();
+    },
+    prendre(m, p, h) {
+      if (p) { A = p; cap = p.cap ?? cap; } haut = h; cap ??= map.getBearing();
+      if (!A) return;
+      const de = actuelle();
+      if (!mode) { gestes(false); map.setCenterClampedToGround(false); map.setMaxPitch(130); cv.style.touchAction = 'none'; }
+      mode = m; az = site = 0; zoom = 1; roulis = A.roulis ?? 0; trace.pres = true; trace.cache = m === 'cockpit';
+      passage = calme.matches ? null : { t: 0, de }; dernier = performance.now(); poser(); suite();
+    },
+    // Rend la main à la carte. Vrai si une caméra tenait l'avion.
+    lacher() {
+      if (!mode) return false;
+      mode = null; passage = null; doigts.clear(); geste = null; trace.pres = trace.cache = false;
+      gestes(true); cv.style.touchAction = ''; map.setVerticalFieldOfView(36.87); map.setCenterClampedToGround(true); map.setMaxPitch(80);
+      return true;
+    },
+  };
 }
 
 // surErreurFond() : appelé une fois si le fond choisi ne se charge pas. Lève une erreur sans WebGL 2.
 export function creerVue(conteneur, { surErreurFond } = {}) {
-  const map = new ml.Map({ container: conteneur, style: style(), center: [2.5, 46.5], zoom: 5, pitch: 55, maxPitch: 80, attributionControl: false, canvasContextAttributes: { antialias: true, contextType: 'webgl2' }, locale: { 'AttributionControl.ToggleAttribution': 'Afficher les crédits', 'Map.Title': 'Carte 3D' } });
+  const map = new ml.Map({ container: conteneur, style: style(), center: [2.5, 46.5], zoom: 5, pitch: 55, maxPitch: 80, maxTileCacheZoomLevels: 8, attributionControl: false, canvasContextAttributes: { antialias: true, contextType: 'webgl2' }, locale: { 'AttributionControl.ToggleAttribution': 'Afficher les crédits', 'Map.Title': 'Carte 3D' } });
   map.addControl(new ml.AttributionControl({ compact: true }), 'bottom-right');
   const trace = new CoucheTrace(), marques = [];
-  let camera = 'libre', exageration = 1, emprise = null, prete = false, attente = [], echecs = 0, pose = null, cap = null;
+  const suivie = creerCamera(map, trace);
+  let camera = 'libre', exageration = 1, emprise = null, prete = false, attente = [], echecs = 0, pose = null;
   const quandPrete = (f) => (prete ? f() : attente.push(f));
   map.on('load', () => {
     // Crédits repliés au départ : dépliés, ils couvrent la légende sur iPhone.
     const credits = conteneur.querySelector('.maplibregl-ctrl-attrib'); credits?.classList.remove('maplibregl-compact-show'); credits?.removeAttribute('open');
+    // Photo plus nette à moyenne distance en vue rasante, sans charger des centaines de tuiles.
+    for (const k of Object.keys(FONDS)) map.setSourceTileLodParams(6.5, 3.5, k);
     map.addLayer(trace); map.setTerrain({ source: 'relief', exaggeration: exageration });
     prete = true; attente.forEach((f) => f()); attente = [];
   });
   map.on('error', (e) => { if (e.sourceId && e.sourceId in FONDS && ++echecs === 4) surErreurFond?.(); });
   map.on('click', (e) => pose?.({ lat: e.lngLat.lat, lon: e.lngLat.lng }));
-  // Dès que le pilote tourne ou déplace la carte lui-même, la caméra redevient libre.
-  let surLibre = null;
-  map.on('dragstart', (e) => { if (e.originalEvent && camera === 'suivi') { camera = 'libre'; map.setCenterClampedToGround(true); surLibre?.(); } });
   const ligne = (L) => ({ type: 'FeatureCollection', features: L.length > 1 ? [{ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: L.map((p) => [p.lon, p.lat]) } }] : [] });
 
   const api = {
@@ -239,34 +346,34 @@ export function creerVue(conteneur, { surErreurFond } = {}) {
       }
       quandPrete(() => map.getSource('prevu').setData(ligne(points)));
     },
-    // p : { lat, lon, alt, sol, cap } ; dt : secondes réelles depuis l'image précédente (0 = saut).
+    // p : { lat, lon, alt, sol, cap, roulis, tangage } ; dt : secondes réelles depuis l'image précédente (0 = saut).
     placer(p, dt = 0) {
-      trace.placer(p);
-      if (camera === 'suivi') {
-        const but = p.cap ?? cap ?? map.getBearing();
-        cap = cap === null || !dt ? but : cap + ecartAngle(cap, but) * (1 - Math.exp(-dt * 1.5));
-        map.jumpTo({ center: [p.lon, p.lat], elevation: p.alt * exageration, bearing: cap });
-      } else if (camera === 'dessus' && !map.getBounds().contains([p.lon, p.lat])) map.jumpTo({ center: [p.lon, p.lat] });
+      trace.placer(p); suivie.avion(p, dt, exageration);
+      if (camera === 'dessus' && !map.getBounds().contains([p.lon, p.lat])) map.jumpTo({ center: [p.lon, p.lat] });
       map.triggerRepaint();
     },
+    // 'poursuite', 'cockpit', 'orbite' : la caméra tient l'avion, le doigt tourne autour, la molette ou le pincement règle la distance.
+    // 'libre' et 'dessus' : la carte se déplace normalement.
     camera(c, p) {
-      camera = c; cap = null;
-      // En suivi, la caméra vise l'avion à son altitude ; sinon elle vise le sol.
-      map.setCenterClampedToGround(c !== 'suivi');
-      if (c === 'dessus') map.easeTo({ pitch: 0, bearing: 0, duration: 600 });
-      else if (c === 'suivi' && p) { cap = p.cap; map.jumpTo({ center: [p.lon, p.lat], elevation: p.alt * exageration, bearing: p.cap ?? map.getBearing(), pitch: 65, zoom: Math.max(12.5, map.getZoom()) }); }
-      else if (map.getPitch() < 10) map.easeTo({ pitch: 55, duration: 600 });
+      if (c === 'suivi') c = 'poursuite';
+      const avant = camera; camera = c;
+      if (p) trace.placer(p);
+      if (MODES[c]) { map.stop(); suivie.prendre(c, p, exageration); return; }
+      const etait = suivie.lacher(), centre = etait && p ? { center: [p.lon, p.lat], zoom: Math.min(13.5, map.getZoom()) } : {};
+      if (etait) map.jumpTo({ pitch: Math.min(75, map.getPitch()), roll: 0, ...centre });
+      if (c === 'dessus') map.easeTo({ pitch: 0, bearing: 0, duration: 600, ...centre });
+      else if (etait || map.getPitch() < 10 || avant === 'dessus') map.easeTo({ pitch: 55, duration: 600, ...centre });
     },
-    surLibre(f) { surLibre = f; },
     cadrer(anime = true) {
-      if (!emprise) return;
+      if (!emprise || MODES[camera]) return;
       const plat = camera === 'dessus', c = map.cameraForBounds(emprise, { padding: Math.min(60, map.getCanvas().clientWidth * 0.1), bearing: 0, maxZoom: 14 });
       // Le cadrage est calculé à plat : en vue inclinée, on recule un peu.
       if (c) map.easeTo({ center: c.center, zoom: c.zoom - (plat ? 0 : 0.35), pitch: plat ? 0 : 50, bearing: 0, duration: anime ? 800 : 0 });
     },
     fond(nom) {
       echecs = 0;
-      quandPrete(() => { for (const k of Object.keys(FONDS)) map.setLayoutProperty(k, 'visibility', k === nom ? 'visible' : 'none'); });
+      quandPrete(() => { for (const k of Object.keys(FONDS)) for (const c of [k, `${k}-loin`]) map.setLayoutProperty(c, 'visibility', k === nom ? 'visible' : 'none');
+        map.setPaintProperty('fond', 'background-color', nom === 'photo' ? CIEL.solPhoto : RELIEF.fond); map.setLayoutProperty('ombrage', 'visibility', nom in FONDS ? 'none' : 'visible'); });
     },
     exagerer(x) { exageration = x; trace.haut = x; quandPrete(() => map.setTerrain({ source: 'relief', exaggeration: x })); },
     poser(f) { pose = f; map.getCanvas().style.cursor = f ? 'crosshair' : ''; },

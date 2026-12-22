@@ -10,8 +10,11 @@ export const LIGNES = {
 };
 /* Repères de hauteur : ombre de la trace au sol, et rideau vertical entre la trace et le sol. */
 export const OMBRE_SOL = { couleur: '#0b1622', largeur: 3, opacite: 0.55 };
-export const RIDEAU = { couleur: '#ffb703', opacite: 0.22 };
+export const RIDEAU = { couleur: '#ffb703', opacite: 0.22, couleurPres: '#ffd27a', opacitePres: 0.1 };
 export const POSITION = { rayon: 11, fond: '#ffffff', contour: '#0b1622', largeurContour: 3, avion: '#0b1622' };
+/* Avion en volume, ciel et brume : réglages de Graphisme pour la version 2. */
+export const AVION = { corps: '#eef1f4', aile: '#ffb703', verriere: '#1c2f4a', sombre: '#2b333c', helice: '#dfe6ee', bande: '#123f7a', contour: '#0b1622' };
+export const CIEL = { ciel: '#2a6fb0', horizon: '#eaf1f2', brume: '#c3d8e6', solPhoto: '#5d6b4a' };
 /* Fond « Relief seul » : gris froid moyen, pour que l'ambre, le magenta, le rouge et le blanc ressortent tous. */
 export const RELIEF = { fond: '#b9c2c6', ombre: '#22303b', lumiere: '#ffffff', accent: '#6f7d86' };
 export const ETIQUETTE = { texte: '#ffffff', halo: '#0b1622', largeurHalo: 2, taille: 13 };

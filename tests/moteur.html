@@ -1,0 +1,16 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Banc d'essai du moteur 3D</title>
+<!-- Non publié. moteur.html?camera=poursuite&t=900&vitesse=10 -->
+<link rel="stylesheet" href="../lib/maplibre/maplibre-gl.css"><style>html,body,#v{margin:0;height:100%}</style><div id="v"></div>
+<script type="module">
+import { creerVue } from '../js/vue3d.js'; import { volDemo } from '../js/demo.js'; import { calculerSeries } from '../js/analyse.js'; import { attitudes } from '../js/attitude.js';
+const q = new URLSearchParams(location.search), { track, plan } = volDemo(), P = track.points, s = calculerSeries(P), att = attitudes(s), n = P.length;
+const vue = creerVue(document.getElementById('v')), sol = P.map(() => 380);
+vue.montrer(P, s.alt, sol, s.dist, P.map(() => 0)); vue.route(plan.points); vue.fond(q.get('fond') ?? 'photo');
+let t = +(q.get('t') ?? 900);
+const en = (x) => { const i = Math.min(n - 2, Math.floor(x)), k = x - i, m = (v) => v[i] + (v[i + 1] - v[i]) * k; return { lat: P[i].lat + (P[i + 1].lat - P[i].lat) * k, lon: P[i].lon + (P[i + 1].lon - P[i].lon) * k, alt: m(s.alt), sol: 380, cap: s.trackDeg[i], roulis: m(att.roulis), tangage: m(att.tangage) }; };
+vue.placer(en(t)); vue.cadrer(false);
+globalThis.banc = { vue, aller: (x) => { t = x; vue.placer(en(t)); }, camera: (c) => vue.camera(c, en(t)),
+  // Lit pendant `duree` secondes et rend les images par seconde et la plus longue image.
+  mesurer: (vitesse = 10, duree = 4) => new Promise((ok) => { let a = performance.now(), k = 0, pire = 0; const t0 = a, f = (b) => { const d = b - a; a = b; if (k++) pire = Math.max(pire, d); t += d / 1000 * vitesse; vue.placer(en(t), d / 1000); if (b - t0 < duree * 1000) requestAnimationFrame(f); else ok({ ips: Math.round(k * 1000 / (b - t0)), pire: Math.round(pire) }); }; requestAnimationFrame(f); }) };
+if (q.get('camera')) vue.camera(q.get('camera'), en(t));
+</script>
