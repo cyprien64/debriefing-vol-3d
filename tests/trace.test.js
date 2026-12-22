@@ -192,3 +192,24 @@ test('CSV : date seule et secondes écoulées', () => {
   assert.deepEqual(heures(r), [0, 1]); assert.ok(codes(r).includes('tempsEcoule'));
   assert.ok(codes(lireFichier(csv('Date,Elapsed,lat,lon', '2026-06-01,00:00:00,47,-1', '2026-06-01,00:00:01,47.0001,-1'))).includes('sansHeure'));
 });
+test('CSV : année sur deux chiffres', () => {
+  assert.deepEqual(heures(lireFichier(csv('Date;Heure;Lat;Lon', '01/06/26;09:00:00;47;-1', '01/06/26;09:00:01;47,0001;-1'), '', utc)), [UTC(9), UTC(9, 0, 1)]);
+  assert.ok(codes(lireFichier(csv('Date;Heure;Lat;Lon', '26/06/01;09:00:00;47;-1', '26/06/01;09:00:01;47,0001;-1'), '', utc)).includes('sansHeure'));
+});
+test('KML collé au sol : altitude absente, pas 0', () => {
+  const l = (a, b) => lireFichier(`<kml><LineString><coordinates>-1,47,${a} -1,47.1,${b}</coordinates></LineString></kml>`).track;
+  assert.deepEqual(l(0, 0).points.map((p) => p.alt), [null, null]); assert.deepEqual(l(0, 0).warnings.map((w) => w.code), ['sansHeure', 'sansAltitude']);
+  assert.deepEqual(l(0, 12).points.map((p) => p.alt), [0, 12]);
+});
+test('XML abîmé : 5 000 commentaires non fermés lus en moins d\'une seconde', () => {
+  const t0 = performance.now(); try { lireFichier(`<gpx>${'<!--'.repeat(5000)}${'<a "'.repeat(5000)}`); } catch { /* refus attendu */ }
+  assert.ok(performance.now() - t0 < 1000);
+});
+test('Nettoyage : un pic d\'altitude isolé de 250 m devient null, une vraie montée reste', () => {
+  const pts = volTest(), n = nettoyer(pts.map((p, i) => (i === 700 ? { ...p, alt: p.alt + 250 } : p)));
+  assert.equal(n.points[700].alt, null); assert.equal(n.points.filter((p) => p.alt === null).length, 1);
+  assert.equal(nettoyer(pts.filter((_, i) => i % 40 === 0)).points.filter((p) => p.alt === null).length, 0);
+});
+test('Fichier XML coupé net : la partie lue s\'ouvre avec un avertissement', () => {
+  const g = enGpx(volTest()); assert.ok(codes(lireFichier(g.slice(0, g.length / 2))).includes('fichierCoupe')); assert.ok(!codes(lireFichier(g)).includes('fichierCoupe')); assert.ok(avertissement('fichierCoupe'));
+});

@@ -37,10 +37,11 @@ const dessus = (m) => (m > 0 ? 'au-dessus' : 'en dessous');
 
 // --- Lecture ---
 export const boutonLire = (enLecture) => (enLecture ? { icone: 'pause', aide: 'Mettre en pause' } : { icone: 'lecture', aide: 'Lire le vol' });
-// p : { t, alt, agl, gs, vs }. Court : affiché dans #valeurs. Complet : aria-valuetext de #instant.
-export const instantCourt = (p) => [heure(p.t), connu(p.alt) && altitude(p.alt), connu(p.gs) && noeuds(p.gs)].filter(Boolean).join(' · ');
+// p : { t, alt, agl, gs, vs, distance }. Sans heure, la distance depuis le début (m) sert de repère. Court : affiché dans #valeurs. Complet : aria-valuetext de #instant.
+const position = (p) => heure(p.t) ?? (connu(p.distance) ? `à ${nautiques(p.distance)} du début` : null);
+export const instantCourt = (p) => [position(p), connu(p.alt) && altitude(p.alt), connu(p.gs) && noeuds(p.gs)].filter(Boolean).join(' · ');
 export const instant = (p) => [
-  heure(p.t),
+  position(p),
   connu(p.alt) && `altitude GPS ${altitude(p.alt)}`,
   connu(p.agl) && (sousTerre(p.agl) ? INCOHERENTE : `hauteur ${hauteur(p.agl)}`),
   connu(p.gs) && `vitesse sol ${noeuds(p.gs)}`,
@@ -69,6 +70,7 @@ export const AVERTISSEMENTS = {
   plusieursRoutes: () => 'Ce fichier contient plusieurs routes. La première est utilisée.',
   tempsEcoule: () => 'Ce fichier ne donne pas l\'heure réelle. Les temps sont comptés depuis le début de la trace.',
   plusieursVols: (d) => `Ce fichier contient ${d?.nombre > 1 ? d.nombre : 'plusieurs'} vols séparés. Ils sont ouverts ensemble : la durée et la distance portent sur le tout.`,
+  fichierCoupe: () => 'Ce fichier est incomplet : il s\'arrête net. Seule la partie lisible est ouverte, la fin du vol manque peut-être.',
   plusieursTraces: () => 'Ce fichier contient plusieurs traces. La plus longue est affichée.',
 };
 export const avertissement = (code, d) => AVERTISSEMENTS[code]?.(d) ?? null;
@@ -108,7 +110,7 @@ export const branche = (l, n, tol = {}) => {
   const dt = connu(l.duration) && connu(l.plannedDuration) ? l.duration - l.plannedDuration : null;
   return {
     titre,
-    temps: connu(l.duration) ? `${duree(l.duration)}${l.includesCircuit ? ' circuit compris' : ''}${connu(l.plannedDuration) ? `, prévu ${duree(l.plannedDuration)}` : ''}, vitesse sol ${noeuds(l.gs)}${l.stopDuration > 0 ? `, escale de ${duree(l.stopDuration)} non comptée` : ''}${l.includesCircuit ? (connu(tol.temps) ? ' (temps non jugé)' : '') : repere(dt, tol.temps)}` : `Temps : ${ABSENT}`,
+    temps: connu(l.duration) ? `${duree(l.duration)}${l.includesCircuit ? ' circuit compris' : ''}${connu(l.plannedDuration) ? `, prévu ${duree(l.plannedDuration)}` : ''}, vitesse sol ${noeuds(l.gs)}${l.stopDuration > 0 ? `, escale de ${duree(l.stopDuration)} non comptée` : ''}${l.lostDuration > 0 ? `, signal GPS perdu pendant ${duree(l.lostDuration)}, non compté` : ''}${l.includesCircuit ? (connu(tol.temps) ? ' (temps non jugé)' : '') : repere(dt, tol.temps)}` : `Temps : ${ABSENT}`,
     route: connu(l.xtkMax) ? `Route : écart max. ${nautiques(l.xtkMax)} ${cote(l.xtkMax)}, moyen ${nautiques(l.xtkMean)}${repere(l.xtkMax, tol.route)}` : 'Route : pas de comparaison',
     altitude: connu(l.altMaxDev) ? `Altitude en palier : jusqu'à ${pieds(l.altMaxDev)} ${dessus(l.altMaxDev)} du prévu${repere(l.altMaxDev, tol.altitude)}` : 'Altitude : pas de comparaison',
   };
@@ -171,3 +173,5 @@ compterDepuisDebut(100);
 console.assert(heure(820) === `+12${NB}min` && constat({ kind: 'altitudeMax', value: 900, index: 0 }, { series: { t: [820] } }).detail === `12${NB}min après le début`, 'temps écoulé');
 compterDepuisDebut();
 console.assert(/^\d\d:\d\d$/.test(heure(820)) && heure(null) === null, 'retour à l\'heure réelle');
+console.assert(branche({ from: 'A', to: 'B', duration: 900, gs: 45, lostDuration: 1920 }, 1).temps.endsWith(`signal GPS perdu pendant 32${NB}min, non compté`) && !branche({ from: 'A', to: 'B', duration: 900, gs: 45, lostDuration: 0 }, 1).temps.includes('signal'), 'signal perdu');
+console.assert(instant({ t: null, distance: 5926.4, alt: 701.04 }) === `à 3,2${NB}NM du début · altitude GPS 2\u202f300${NB}ft` && !instant({ t: 820, distance: 5926.4 }).includes('NM'), 'position sans heure');

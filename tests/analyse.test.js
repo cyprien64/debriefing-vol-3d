@@ -178,3 +178,12 @@ test('Trou de 40 min franchi à vitesse de vol : toujours le même vol', () => {
   const D = { lat: 47, lon: -1 }, pts = voler({ depart: D, bruit: 1, cibles: [{ ...avancer(D, 0, 200000), h: 500 }] }), r = analyser(enTrace(pts.filter((p) => p.t < pts[0].t + 600 || p.t > pts[0].t + 3000)));
   assert.equal(r.summary.gaps.length, 1); assert.equal(r.summary.flights.length, 1);
 });
+test('Signal perdu plus de 30 min en vol : pas une escale', () => {
+  const pts = vol(), k = 400, coupe = [...pts.slice(0, k), ...pts.slice(k).map((p) => ({ ...p, t: p.t + 1920 }))], r = analyser(enTrace(coupe), NAV);
+  assert.equal(r.summary.flights.length, 2); assert.ok(r.legs[0].gap); assert.ok(r.legs.every((l) => l.stopDuration === 0), r.legs.map((l) => l.stopDuration).join()); assert.equal(r.legs[0].lostDuration, 1921);
+});
+test('Longer le terrain à 4 km et 600 m de haut n\'est pas un vent arrière', () => {
+  const tour = (x, h) => voler({ depart: D, bruit: 1, cibles: [en(0, 3000, { h: 200 }), en(x, 4000, { h }), en(x, -4000, { h }), en(0, -5000, { h: 250 }), en(0, 0, { h: 0, pente: true })] });
+  const pres1 = analyser(enTrace(tour(-1500, 300))).arrivals.at(-1), loin = analyser(enTrace(tour(-4000, 600))).arrivals.at(-1);
+  assert.equal(pres1.downwindReason, null); assert.equal(loin.downwindReason, 'sans-circuit');
+});

@@ -29,6 +29,7 @@ export function lireFichier(texte, nom = '', options = {}) {
   const warnings = [...r.warnings], hasTime = pts[0].t !== null;
   if (n.incoherents) warnings.push(avis('pointsIgnores', { nombre: n.incoherents }));
   const nVols = hasTime ? 1 + pts.filter((p, i) => i && p.t - pts[i - 1].t > 6 * 3600).length : 1;
+  if (r.tronque) warnings.push(avis('fichierCoupe'));
   if (nVols > 1) warnings.push(avis('plusieursVols', { nombre: nVols }));
   if (!hasTime) warnings.push(avis('sansHeure'));
   if (pts.every((p) => p.alt === null)) warnings.push(avis('sansAltitude'));
@@ -45,7 +46,7 @@ const decoder = (s) => s.replace(/&(#x[\da-f]+|#\d+|\w+);/gi, (m, e) => {
 
 export function lireXml(s) {
   const racine = { nom: '', attrs: {}, enfants: [], texte: '' }, pile = [racine];
-  const re = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<[?!][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)/g;
+  const re = /<!--(?:[\s\S]*?-->|[\s\S]*)|<!\[CDATA\[([\s\S]*?)(?:\]\]>|$)|<[?!][^>]*>|<\/([^\s>]+)\s*>|<([^\s/>]+)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|([^<]+)/g;
   let m;
   while ((m = re.exec(s))) {
     const haut = pile[pile.length - 1];
@@ -124,6 +125,8 @@ function lireKml(s, options) {
     if (lignes.length) points.push(...lignes[0]);
     if (lignes.length > 1) warnings.push(avis('plusieursTraces'));
   }
+  // Trace collée au sol : l'altitude 0 partout veut dire « pas d'altitude ».
+  if (points.every((p) => !p.alt)) for (const p of points) p.alt = null;
   return { source: 'KML', points, plan: [], warnings, tronque: x.tronque, ...(h.demander && { question: questionFuseau }) };
 }
 
@@ -270,7 +273,7 @@ function secondesEcoulees(R, tete, num) {
   return haute > V_LEGER || (haute < 10 && trajet > 3000) ? 0 : 1;
 }
 
-// Dates en AAAA-MM-JJ. Pour 01/06/2026, l'ordre jour/mois est celui qui convient à toutes les dates du fichier ;
+// Dates en AAAA-MM-JJ. Une année sur deux chiffres n'est lue qu'à partir de 15 (2015), en dernière position. Pour 01/06/2026, l'ordre jour/mois est celui qui convient à toutes les dates du fichier ;
 // si les deux conviennent, celui qui donne la durée la plus courte, puis jour/mois. Une date impossible donne null.
 function lecteurDates(cellules) {
   const deux = (n) => String(n).padStart(2, '0');
@@ -278,10 +281,14 @@ function lecteurDates(cellules) {
   const lire = (v, moisDabord) => {
     let m;
     if ((m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/.exec(v))) return iso(m[1], m[2], m[3]);
-    if ((m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?!\d)/.exec(v))) return moisDabord ? iso(m[3], m[1], m[2]) : iso(m[3], m[2], m[1]);
+    if ((m = /^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d\d)(?!\d)/.exec(v))) {
+      const a = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+      if (a < 2015 && m[3].length === 2) return null;
+      return moisDabord ? iso(a, m[1], m[2]) : iso(a, m[2], m[1]);
+    }
     return null;
   };
-  const vues = [...new Set(cellules.map((c) => /^\s*(\d{1,2}[-/.]\d{1,2}[-/.]\d{4})(?!\d)/.exec(c || '')?.[1]).filter(Boolean))];
+  const vues = [...new Set(cellules.map((c) => /^\s*(\d{1,2}[-/.]\d{1,2}[-/.](?:\d{4}|\d\d))(?!\d)/.exec(c || '')?.[1]).filter(Boolean))];
   const duree = (moisDabord) => {
     const T = vues.map((v) => Date.parse(lire(v, moisDabord)));
     return T.some(Number.isNaN) ? Infinity : T.reduce((a, b) => Math.max(a, b), -Infinity) - T.reduce((a, b) => Math.min(a, b), Infinity);
@@ -363,8 +370,13 @@ function garderCoherents(pts) {
 }
 // Altitudes sans les pics : un point très loin de la médiane de ses vingt voisins devient null, jamais une valeur inventée.
 function sansPics(pts, avecHeure) {
+  // Pic d'un seul point : plus de 100 m d'écart avec ses deux voisins, à 5 s au plus et d'accord entre eux à 40 m près.
+  const isole = (i) => {
+    const a = pts[i - 1], p = pts[i], b = pts[i + 1];
+    return avecHeure && a && b && a.alt !== null && b.alt !== null && b.t - a.t <= 10 && Math.abs(a.alt - b.alt) < 40 && Math.min(Math.abs(p.alt - a.alt), Math.abs(p.alt - b.alt)) > 100;
+  };
   return pts.map((p, i) => {
-    if (p.alt === null) return null;
+    if (p.alt === null || isole(i)) return null;
     const a = Math.max(0, Math.min(i - 10, pts.length - 21)), V = pts.slice(a, a + 21), alts = V.map((v) => v.alt).filter((x) => x !== null).sort((x, y) => x - y);
     if (alts.length < 5) return p.alt;
     const seuil = avecHeure ? Math.max(300, 15 * (V.at(-1).t - V[0].t)) : 2000;
