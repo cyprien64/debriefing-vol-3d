@@ -48,12 +48,15 @@ export function calculerSeries(points, ground = null, demi = 5) {
 
 // Vols : la vitesse sol dépasse 35 kt pendant 10 s, jusqu'à ce qu'elle reste sous 28 kt pendant 5 s à altitude stable.
 // Sans cette condition, une finale par fort vent de face passerait pour un roulage.
+// Un long trou GPS termine aussi le vol : plus de 6 h, ou plus de 30 min pour un trajet trop court pour avoir été volé d'une traite.
 export function trouverVols(s) {
   const vols = [];
   let debut = -1, lent = -1, rapide = -1;
   // Moins de 6 m d'écart sur les 20 s qui suivent.
   const stable = (i) => { let j = i; while (j < s.t.length - 1 && s.t[j + 1] - s.t[i] <= 20) j++; return s.alt[i] === null || s.alt[j] === null || Math.abs(s.alt[j] - s.alt[i]) < 6; };
+  const coupure = (i) => { const d = i ? s.t[i] - s.t[i - 1] : 0; return s.gap[i] && (d > 6 * 3600 || (d > 1800 && s.dist[i] - s.dist[i - 1] < V_VOL * d)); };
   s.gs.forEach((v, i) => {
+    if (coupure(i)) { if (debut >= 0) vols.push({ iStart: debut, iEnd: i - 1 }); debut = rapide = lent = -1; }
     if (v === null) return;
     if (debut < 0) {
       if (v <= V_VOL) rapide = -1;

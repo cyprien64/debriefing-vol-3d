@@ -167,3 +167,14 @@ test('Quatre heures à 1 Hz analysées en moins de 1,5 s', () => {
   const t = performance.now(); analyser(enTrace(gros), NAV); const d = performance.now() - t;
   assert.ok(d < 1500, `${d} ms`);
 });
+test('Vol coupé puis repris : le long trou n\'est pas du temps de vol', () => {
+  const pts = vol(), n = pts.length, seul = analyser(enTrace(pts)).summary.flightDuration, coupe = pts.slice(0, 900), a = analyser(enTrace(coupe)).summary.flightDuration;
+  for (const d of [3 * 86400, 2 * 3600]) {
+    const r = analyser(enTrace([...coupe, ...pts.map((p) => ({ ...p, t: p.t + n + d }))]));
+    assert.equal(r.summary.flights.length, 2); assert.ok(Math.abs(r.summary.flightDuration - a - seul) < 5, `${r.summary.flightDuration}`);
+  }
+});
+test('Trou de 40 min franchi à vitesse de vol : toujours le même vol', () => {
+  const D = { lat: 47, lon: -1 }, pts = voler({ depart: D, bruit: 1, cibles: [{ ...avancer(D, 0, 200000), h: 500 }] }), r = analyser(enTrace(pts.filter((p) => p.t < pts[0].t + 600 || p.t > pts[0].t + 3000)));
+  assert.equal(r.summary.gaps.length, 1); assert.equal(r.summary.flights.length, 1);
+});
