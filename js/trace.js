@@ -159,7 +159,7 @@ function lireIgc(s) {
 const COLONNES = {
   lat: /^lat(itude)?\b/, lon: /^(lon|lng|long)(gitude)?\b/,
   alt: /^(alt(itude)?|ele(vation)?|altmsl|alt ?gps|gps ?alt(itude)?)\b/,
-  t: /^(timestamp|date ?time|((utc|gps|local) )?(time|heure)|utc(?! date)|horodatage)\b/, date: /^((lcl|utc|gps|local) )?date(?! ?time)\b/, heure: /^lcl time\b/, utc: /^utcofst\b/,
+  t: /^(timestamp|date ?time|((utc|gps|local) )?(time|heure)|utc(?! date)|horodatage)\b/, date: /^((lcl|utc|gps|local) )?date(?! ?time)\b/, heure: /^lcl time\b/, utc: /^utcofst\b/, ecoule: /^(elapsed|temps|duree|durée|sec|seconds?|secondes?)\b/,
 };
 const COUPLE = /^\s*(-?\d+\.\d+)\s*[,; ]\s*(-?\d+\.\d+)\s*$/; // « 47.5,-1.5 » dans une seule colonne
 function lireCsv(s, options) {
@@ -207,12 +207,15 @@ function csvPoints(lignes, i, sep, tetes, col, options) {
   const points = [], h = horloge(options.fuseau), rangs = lignes.slice(i + 1).map((l) => couper(l, sep));
   const couple = col.lat === col.lon, inverse = couple && /^(lon|lng)/.test(tetes[col.lat]);
   // Date et heure : une seule colonne, ou deux.
-  const cHeure = col.heure ?? col.t ?? col.date, cDate = col.date === cHeure ? undefined : col.date;
+  const cHeure = col.heure ?? col.t ?? col.date ?? col.ecoule, cDate = col.date === cHeure ? undefined : col.date;
   const zoneUtc = cHeure !== undefined && /\b(utc|gmt)\b/.test(tetes[cHeure]) ? 'Z' : '';
   const lireDate = lecteurDates(rangs.flatMap((c) => [c[cDate], c[cHeure]]));
+  const ecoule = cHeure === undefined ? 0 : secondesEcoulees(rangs.map((c) => (c[cHeure] || '').trim()).filter(Boolean), tetes[cHeure], num);
+  if (ecoule) warnings.push(avis('tempsEcoule'));
   let sansDate = false, avant = -1, jours = 0;
   const lireInstant = (c) => {
     const v = (c[cHeure] || '').trim(), n = num(v);
+    if (n !== null && ecoule) return n * ecoule;
     if (n !== null) return n > 1e11 ? n / 1000 : n > 1e8 ? n : null; // ms ou s depuis 1970
     const m = /^(?:(\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})(?:[T ]\s*|$))?(?:(\d{1,2}):(\d\d)(?::(\d\d(?:[.,]\d+)?))?\s*([ap]m)?)?\s*(Z|[+-]\d\d(?::?\d\d)?)?$/i.exec(v);
     if (!m || !m[2]) return null;
@@ -239,6 +242,15 @@ function csvPoints(lignes, i, sep, tetes, col, options) {
   const fuseau = h.demander;
   if (unite || fuseau) return { question: { colonnes: null, unite, fuseau } };
   return { source: 'CSV', points, plan: [], warnings };
+}
+
+// Secondes écoulées depuis un départ : rend le facteur vers les secondes, ou 0 si le doute est permis (HHMMSS, date Excel, millisecondes
+// non annoncées). Il faut des nombres croissants, un début sous une heure et un pas médian de 30 s au plus.
+function secondesEcoulees(cellules, tete, num) {
+  const N = cellules.map(num), facteur = /\b(ms|millis\w*)\b/.test(tete) ? 0.001 : 1;
+  if (N.length < 2 || /\b(min|minutes?|h|hours?)\b/.test(tete) || cellules.some((c) => /^0\d/.test(c)) || N.some((n, i) => n === null || (i && n < N[i - 1]))) return 0;
+  const pas = N.slice(1).map((n, i) => (n - N[i]) * facteur).filter((d) => d > 0).sort((a, b) => a - b);
+  return N[0] >= 0 && N[0] * facteur < 3600 && pas.length && pas[pas.length >> 1] <= 30 ? facteur : 0;
 }
 
 // Dates en AAAA-MM-JJ. Pour 01/06/2026, l'ordre jour/mois est celui qui convient à toutes les dates du fichier ;

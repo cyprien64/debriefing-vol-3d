@@ -149,8 +149,19 @@ test('CSV : heure seule, avec passage de minuit et avertissement sans date', () 
   const r = lireFichier(csv('time,lat,lon', '23:59:59,47,-1', '00:00:01,47.0001,-1'), '', utc);
   assert.deepEqual(heures(r), [86399, 86401]); assert.ok(codes(r).includes('sansDate'));
 });
-test('CSV : secondes écoulées, pas prises pour une heure', () => {
-  assert.ok(codes(lireFichier(csv('time,lat,lon', '0,47,-1', '1,47.0001,-1'))).includes('sansHeure'));
+test('CSV : secondes écoulées, avec un avertissement', () => {
+  const f = (nom, ...T) => lireFichier(csv(`${nom},lat,lon`, ...T.map((t, i) => `${t},${47 + i * 1e-4},-1`)));
+  for (const nom of ['time', 'Elapsed (s)', 'Temps', 'secondes']) { const r = f(nom, 100, 101, 102.5); assert.deepEqual(heures(r), [100, 101, 102.5]); assert.ok(codes(r).includes('tempsEcoule')); }
+  assert.deepEqual(heures(f('time (ms)', 0, 1000, 2000)), [0, 1, 2]);
+  assert.ok(avertissement('tempsEcoule'));
+});
+test('CSV : des nombres ambigus ne donnent pas d\'heure', () => {
+  const f = (nom, ...T) => assert.ok(codes(lireFichier(csv(`${nom},lat,lon`, ...T.map((t, i) => `${t},${47 + i * 1e-4},-1`)))).includes('sansHeure'), `${nom} ${T}`);
+  f('time', 0, 1000, 2000); f('time', '000001', '000002', '000003'); f('time', 90000, 90001, 90002); f('time', 46174.375, 46174.376, 46174.377); f('time (min)', 0, 1, 2); f('time', 5, 3, 1); f('time', 0, 0, 0);
+});
+test('CSV : un vrai horodatage passe avant les secondes écoulées', () => {
+  const r = lireFichier(csv('elapsed,timestamp,lat,lon', '0,1780304400,47,-1', '1,1780304401,47.0001,-1'));
+  assert.deepEqual(heures(r), [UTC(9), UTC(9, 0, 1)]); assert.ok(!codes(r).includes('tempsEcoule'));
 });
 test('CSV : latitude et longitude dans une seule colonne', () => {
   const r = lireFichier(csv('Timestamp,UTC,Position,Altitude (ft)', '1780304400,2026-06-01T09:00:00Z,"47.5,-1.5",1000', '1780304401,2026-06-01T09:00:01Z,"47.5001,-1.5",1000'));

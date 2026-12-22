@@ -86,6 +86,7 @@ async function ouvrir(track, plan) {
   const [ground, airfields] = await Promise.all([delai(sol, 6000), terrains]);
   if (n !== numero) return;
   vol = { track, plan, ground: ground?.some((x) => x !== null) ? ground : null, airfields };
+  T.compterDepuisDebut(track.warnings?.some((w) => w.code === 'tempsEcoule') ? track.points[0].t : null);
   document.body.dataset.ecran = 'debriefing';
   $('nom-vol').textContent = track.name || track.source;
   montrer('badge-invente', track.source === 'DEMO');
