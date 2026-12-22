@@ -1,0 +1,28 @@
+# Parcours dans de vrais moteurs : WebKit (Safari) sur un Mac et sur Linux, Chromium sur Linux. Captures dans les artefacts du run.
+name: Navigateurs
+on:
+  push: { branches: [v2] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "navigateurs-${{ github.ref }}", cancel-in-progress: false }
+jobs:
+  parcours:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { moteur: webkit, machine: macos-latest }
+          - { moteur: webkit, machine: ubuntu-latest }
+          - { moteur: chromium, machine: ubuntu-latest }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm i --silent --ignore-scripts --no-save --no-package-lock playwright@1.65.1 && npx playwright install --with-deps ${{ matrix.moteur }} > /dev/null
+      - run: node tests/navigateurs.mjs ${{ matrix.moteur }} captures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "captures-${{ matrix.moteur }}-${{ matrix.machine }}", path: captures, retention-days: 14 }
