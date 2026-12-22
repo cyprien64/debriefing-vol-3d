@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lireFichier, nettoyer } from '../js/trace.js';
-import { ERREURS } from '../js/textes.js';
+import { voler, avancer, enTrace, enGpx } from './fabrique.js';
+import { analyser } from '../js/analyse.js';
+import { ERREURS, avertissement } from '../js/textes.js';
 const pres = (a, b, e = 1e-6) => assert.ok(Math.abs(a - b) <= e, `${a} ≠ ${b}`);
 
 test('GPX : trace, route et entités XML', () => {
@@ -70,4 +72,39 @@ test('Nettoyage : deux faux points de suite, horloge de 1970, pic d\'altitude', 
   const n = nettoyer([{ t: 0, lat: 47, lon: -1, alt: 300 }, ...P]);
   assert.equal(n.points.length, 58); assert.equal(n.points[0].t, 1e9); assert.ok(n.points.every((p) => p.lat < 47.1 && (p.alt === null || p.alt < 400)));
   assert.equal(n.points.filter((p) => p.alt === null).length, 1); assert.equal(n.incoherents, 4);
+});
+const D = { lat: 47, lon: -1 }, volTest = () => voler({ depart: D, bruit: 1, cibles: [{ ...avancer(D, 0, 40000), h: 500 }, { ...avancer(D, 20000, 40000), h: 0, pente: true }] });
+test('Nettoyage : un GPS figé 5 s ou 30 s ne coûte que les copies', () => {
+  for (const n of [2, 4, 30]) {
+    const pts = volTest().map((p, i, T) => (i > 700 && i <= 700 + n ? { ...p, lat: T[700].lat, lon: T[700].lon } : p)), r = nettoyer(pts);
+    assert.equal(pts.length - r.points.length, n);
+    assert.ok(Math.max(...analyser(enTrace(r.points)).series.gs) < 60);
+  }
+});
+test('Nettoyage : deux longs morceaux incompatibles sont gardés, le saut est un trou GPS', () => {
+  const pts = volTest().map((p, i) => (i > 700 ? { ...p, lat: p.lat + 0.2 } : p)), r = nettoyer(pts);
+  assert.equal(r.points.length, pts.length);
+  const a = analyser(enTrace(r.points)); assert.equal(a.summary.gaps.length, 1); assert.ok(a.summary.distance < 65000 && Math.max(...a.series.gs) < 60);
+});
+test('Nettoyage : des vols espacés de plusieurs jours sont tous gardés', () => {
+  const un = volTest(), jour = 86400, decale = (P, d) => P.map((p) => ({ ...p, t: p.t + d * jour }));
+  assert.equal(nettoyer(Array.from({ length: 21 }, (_, k) => decale(un, 2 * k)).flat()).points.length, 21 * un.length);
+  assert.equal(nettoyer([...un.slice(0, 60), ...decale([...un, ...decale(un, 0.1)], 10)]).points.length, 60 + 2 * un.length);
+});
+test('Nettoyage : cinq altitudes fausses de suite deviennent null', () => {
+  const n = nettoyer(volTest().map((p, i) => (i >= 500 && i < 505 ? { ...p, alt: 9000 } : p)));
+  assert.equal(n.points.filter((p) => p.alt === null).length, 5); assert.ok(n.points.every((p) => p.alt === null || p.alt < 700));
+});
+test('Plusieurs vols dans un fichier : ouvert, avec un avertissement', () => {
+  const un = volTest(), r = lireFichier(enGpx([0, 2, 4].flatMap((d) => un.map((p) => ({ ...p, t: p.t + d * 86400 }))))).track;
+  assert.equal(r.points.length, 3 * un.length); assert.deepEqual(r.warnings.find((w) => w.code === 'plusieursVols').data, { nombre: 3 });
+  assert.match(avertissement('plusieursVols', { nombre: 3 }), /3 vols/);
+});
+test('Nettoyage : une courte fin de trace après un saut est gardée', () => {
+  const pts = volTest(), n = pts.length, r = nettoyer(pts.map((p, i) => (i >= n - 8 ? { ...p, lat: p.lat + 0.2 } : p)));
+  assert.equal(r.points.length, n);
+});
+test('Nettoyage : 20 faux points qui partent puis reviennent sont retirés', () => {
+  const pts = volTest(), r = nettoyer(pts.map((p, i) => (i >= 700 && i < 720 ? { ...p, lat: p.lat + 0.5 } : p)));
+  assert.equal(r.points.length, pts.length - 20); assert.ok(!r.points.some((p) => p.saut));
 });

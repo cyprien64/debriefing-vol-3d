@@ -62,6 +62,7 @@ export const AVERTISSEMENTS = {
   altitudePression: (d) => `${d?.nombre > 1 ? `${milliers(d.nombre)} points n'ont` : 'Un point n\'a'} pas d'altitude GPS. L'altitude-pression (calage 1013) est utilisée à la place : elle peut être décalée.`,
   altitudeIncoherente: () => 'Par endroits, l\'altitude GPS passe sous le relief. Les hauteurs de ce vol ne sont pas fiables.',
   plusieursRoutes: () => 'Ce fichier contient plusieurs routes. La première est utilisée.',
+  plusieursVols: (d) => `Ce fichier contient ${d?.nombre > 1 ? d.nombre : 'plusieurs'} vols séparés. Ils sont ouverts ensemble : la durée et la distance portent sur le tout.`,
   plusieursTraces: () => 'Ce fichier contient plusieurs traces. La plus longue est affichée.',
 };
 export const avertissement = (code, d) => AVERTISSEMENTS[code]?.(d) ?? null;

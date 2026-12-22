@@ -27,6 +27,8 @@ export function lireFichier(texte, nom = '', options = {}) {
   if (pts.length < 2) return { track: null, plan };
   const warnings = [...r.warnings], hasTime = pts[0].t !== null;
   if (n.incoherents) warnings.push(avis('pointsIgnores', { nombre: n.incoherents }));
+  const nVols = hasTime ? 1 + pts.filter((p, i) => i && p.t - pts[i - 1].t > 6 * 3600).length : 1;
+  if (nVols > 1) warnings.push(avis('plusieursVols', { nombre: nVols }));
   if (!hasTime) warnings.push(avis('sansHeure'));
   if (pts.every((p) => p.alt === null)) warnings.push(avis('sansAltitude'));
   return { track: { name, source: r.source, hasTime, points: pts, warnings }, plan };
@@ -223,7 +225,7 @@ export function nettoyer(bruts) {
   pts = pts.filter((p, i) => !i || !doublons(p, pts[i - 1]));
   if (avecHeure) {
     const avant = pts.length;
-    pts = garderCoherents(garderEpoque(pts));
+    pts = garderCoherents(sansGel(garderEpoque(pts)));
     incoherents += avant - pts.length;
   }
   const alt = sansPics(pts, avecHeure);
@@ -232,34 +234,61 @@ export function nettoyer(bruts) {
   return { points: pts, incoherents };
 }
 
-// Retire les points isolés à plus d'un jour du reste (horloge du GPS pas encore réglée, par exemple 1970).
+// Horloge du GPS pas encore réglée : retire les dates d'avant 1990 si d'autres sont plausibles, et les miettes
+// (10 points au plus, moins de 5 % du total) à plus d'un jour du reste. Un vrai vol n'est jamais retiré.
 function garderEpoque(pts) {
-  const blocs = [];
+  const blocs = [], ANNEE_1990 = 631152000, ancien = (b) => b[0].t < ANNEE_1990;
   pts.forEach((p, i) => { if (!i || p.t - pts[i - 1].t > 86400) blocs.push([]); blocs.at(-1).push(p); });
-  return blocs.filter((b) => b.length >= 0.05 * pts.length).flat();
+  const recent = blocs.some((b) => !ancien(b));
+  return blocs.filter((b) => !(recent && ancien(b)) && (b.length > 10 || b.length >= 0.05 * pts.length)).flat();
+}
+// GPS figé : la même position est répétée, puis la vraie est rattrapée d'un bond. On garde la première et on retire les copies.
+function sansGel(pts) {
+  const r = [], v = (a, b) => distance(a, b) / Math.max(0.5, b.t - a.t);
+  for (let i = 0; i < pts.length;) {
+    let j = i;
+    while (j + 1 < pts.length && pts[j + 1].lat === pts[i].lat && pts[j + 1].lon === pts[i].lon) j++;
+    const suivant = pts[j + 1], fige = j > i && suivant && v(pts[j], suivant) > 80 && v(pts[i], suivant) <= V_MAX;
+    r.push(...(fige ? [pts[i]] : pts.slice(i, j + 1)));
+    i = j + 1;
+  }
+  return r;
 }
 // Coupe la trace aux sauts impossibles, puis garde la chaîne de morceaux compatibles qui a le plus de points.
+// Deux longs morceaux sont gardés même si le saut entre eux est impossible : `saut` le signale, et il compte comme un trou GPS.
+const LONG = 20;
 function garderCoherents(pts) {
   const possible = (a, b) => distance(a, b) <= V_MAX * Math.max(0.5, b.t - a.t);
   const M = [];
   pts.forEach((p, i) => { if (!i || !possible(pts[i - 1], p)) M.push([]); M.at(-1).push(p); });
   if (M.length < 2) return pts;
+  // Seul un petit groupe qui part puis revient est écarté : le début et la fin de la trace sont gardés dès 3 points.
+  const garde = (k) => M[k].length >= (k === 0 || k === M.length - 1 ? 3 : LONG);
+  // Franchir un saut impossible coûte 60 points : un groupe plus petit qui part puis revient ne vaut pas ce prix.
+  const prix = (q, k) => (possible(M[q].at(-1), M[k][0]) || k === M.length - 1 ? 0 : 60);
+  const lie = (q, k) => possible(M[q].at(-1), M[k][0]) || (garde(q) && garde(k));
   const total = [], de = [];
   M.forEach((m, k) => {
     total[k] = m.length; de[k] = -1;
-    for (let q = k - 1; q >= Math.max(0, k - 200); q--) if (total[q] + m.length > total[k] && possible(M[q].at(-1), m[0])) { total[k] = total[q] + m.length; de[k] = q; }
+    for (let q = k - 1; q >= Math.max(0, k - 200); q--) {
+      const n = total[q] + m.length - prix(q, k);
+      if (n > total[k] && lie(q, k)) { total[k] = n; de[k] = q; }
+    }
   });
   const r = [];
-  for (let k = total.indexOf(Math.max(...total)); k >= 0; k = de[k]) r.unshift(M[k]);
+  for (let k = total.reduce((m, x, i) => (x > total[m] ? i : m), 0); k >= 0; k = de[k]) {
+    const q = de[k], saut = q >= 0 && !possible(M[q].at(-1), M[k][0]);
+    r.unshift(saut ? [{ ...M[k][0], saut: true }, ...M[k].slice(1)] : M[k]);
+  }
   return r.flat();
 }
-// Altitudes sans les pics : un point très loin de la médiane de ses neuf voisins devient null, jamais une valeur inventée.
+// Altitudes sans les pics : un point très loin de la médiane de ses vingt voisins devient null, jamais une valeur inventée.
 function sansPics(pts, avecHeure) {
   return pts.map((p, i) => {
     if (p.alt === null) return null;
-    const a = Math.max(0, Math.min(i - 4, pts.length - 9)), V = pts.slice(a, a + 9), alts = V.map((v) => v.alt).filter((x) => x !== null).sort((x, y) => x - y);
+    const a = Math.max(0, Math.min(i - 10, pts.length - 21)), V = pts.slice(a, a + 21), alts = V.map((v) => v.alt).filter((x) => x !== null).sort((x, y) => x - y);
     if (alts.length < 5) return p.alt;
-    const seuil = avecHeure ? Math.max(300, 50 * (V.at(-1).t - V[0].t)) : 2000;
+    const seuil = avecHeure ? Math.max(300, 15 * (V.at(-1).t - V[0].t)) : 2000;
     return Math.abs(p.alt - alts[alts.length >> 1]) > seuil ? null : p.alt;
   });
 }
