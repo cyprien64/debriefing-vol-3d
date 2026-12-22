@@ -56,7 +56,7 @@ export function trouverVols(s) {
   const stable = (i) => { let j = i; while (j < s.t.length - 1 && s.t[j + 1] - s.t[i] <= 20) j++; return s.alt[i] === null || s.alt[j] === null || Math.abs(s.alt[j] - s.alt[i]) < 6; };
   const coupure = (i) => { const d = i ? s.t[i] - s.t[i - 1] : 0; return s.gap[i] && (d > 6 * 3600 || (d > 1800 && s.dist[i] - s.dist[i - 1] < V_VOL * d)); };
   s.gs.forEach((v, i) => {
-    if (coupure(i)) { if (debut >= 0) vols.push({ iStart: debut, iEnd: i - 1 }); debut = rapide = lent = -1; }
+    if (coupure(i)) { if (debut >= 0) vols.push({ iStart: debut, iEnd: i - 1, coupe: true }); debut = rapide = lent = -1; }
     if (v === null) return;
     if (debut < 0) {
       if (v <= V_VOL) rapide = -1;
@@ -114,18 +114,22 @@ export function calculerBranches(points, s, plan, i0, i1, { proche = [], circuit
     const a = P[k], A = W[k], B = W[k + 1], plannedDistance = distance(A, B);
     const altitude = A.altitude ?? plan.altitude ?? null, vitesse = A.groundSpeed ?? plan.groundSpeed ?? null;
     const l = { from: A.name, to: B.name, iStart: null, iEnd: null, duration: null, plannedDuration: vitesse ? plannedDistance / vitesse : null, distance: null, plannedDistance, plannedTrack: relevement(A, B), gs: null,
-      xtkMean: null, xtkMax: null, xtkMaxIndex: null, altMean: null, altMeanDev: null, altMaxDev: null, altMaxDevIndex: null, altReason: null, gap: false, missed: false, reason: null, includesCircuit: false, stopDuration: 0, missedNames: [a, b].filter((p) => p.missed).map((p) => p.name) };
+      xtkMean: null, xtkMax: null, xtkMaxIndex: null, altMean: null, altMeanDev: null, altMaxDev: null, altMaxDevIndex: null, altReason: null, gap: false, missed: false, reason: null, includesCircuit: false, stopDuration: 0, lostDuration: 0, missedNames: [a, b].filter((p) => p.missed).map((p) => p.name) };
     if (a.missed || b.missed || b.index <= a.index) return { ...l, missed: true, reason: 'point-non-survole' };
     const I = suite(a.index, b.index), xtk = new Map(I.map((i) => [i, parRapportALaBranche(points[i], A, B).travers]));
     l.iStart = a.index; l.iEnd = b.index;
-    // Temps et distance en vol : une escale au sol va dans stopDuration.
-    const enVol = vols.map((v) => [Math.max(v.iStart, a.index), Math.min(v.iEnd, b.index)]).filter(([x, y]) => y > x);
+    // Temps et distance en vol : une escale au sol va dans stopDuration, un signal perdu en vol dans lostDuration.
+    const enVol = vols.map((v) => [Math.max(v.iStart, a.index), Math.min(v.iEnd, b.index), v.coupe]).filter(([x, y]) => y > x);
     const morceaux = enVol.length ? enVol : [[a.index, b.index]], somme = (v) => morceaux.reduce((t, [x, y]) => t + v[y] - v[x], 0);
     l.distance = somme(s.dist);
     if (s.t[0] === null) l.reason = 'sans-heure';
     else {
       l.duration = somme(s.t); l.gs = l.distance / l.duration;
-      for (let k = 1; k < morceaux.length; k++) l.stopDuration += s.t[morceaux[k][0]] - s.t[morceaux[k - 1][1]];
+      for (let k = 1; k < morceaux.length; k++) {
+        const [, fin, coupe] = morceaux[k - 1], reprise = morceaux[k][0];
+        // Trace coupée en vol et reprise en vol (moins de 30 s de trace avant de voler) : rien ne prouve une escale.
+        l[coupe && s.t[reprise] - s.t[fin + 1] < 30 ? 'lostDuration' : 'stopDuration'] += s.t[reprise] - s.t[fin];
+      }
     }
     // Le circuit s'écarte de la route par construction : il compte dans la durée (includesCircuit), pas dans l'écart de route.
     l.includesCircuit = I.some((i) => circuit[i]);
@@ -318,9 +322,10 @@ function uneArrivee(points, s, hauteurs, index, kind, avant, terrains) {
       finalSlopeDeg: (Math.atan2(h[p] - h[q], s.dist[q] - s.dist[p]) * 180) / Math.PI });
     r.iStart = p;
   }
-  // Vent arrière : route opposée à l'atterrissage, dans les 10 min avant, à moins de 5 km sur le côté.
+  // Vent arrière : route opposée à l'atterrissage, dans les 10 min avant, à moins de 3,5 km sur le côté et de 550 m
+  // de hauteur (repères choisis pour écarter un avion qui longe le terrain, pas des limites officielles).
   const D = suite(avant, index).filter((i) => s.t[index] - s.t[i] < 600 && s.trackDeg[i] !== null && h[i] !== null
-    && Math.abs(ecartAngle(axe + 180, s.trackDeg[i])) < 25 && Math.abs(lateral(i)) > 300 && Math.abs(lateral(i)) < 5000 && distance(points[i], B) < 8000);
+    && Math.abs(ecartAngle(axe + 180, s.trackDeg[i])) < 25 && Math.abs(lateral(i)) > 300 && Math.abs(lateral(i)) < 3500 && h[i] < 550 && distance(points[i], B) < 8000);
   // On garde la dernière suite continue : un passage plus ancien n'est pas ce circuit.
   let d0 = D.length - 1;
   while (d0 > 0 && s.t[D[d0]] - s.t[D[d0 - 1]] < 20) d0--;

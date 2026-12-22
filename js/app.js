@@ -119,7 +119,9 @@ function calculer() {
   vol.sol = sol; vol.alt = s.alt.every((a) => a === null) ? sol : combler(s.alt, 0);
   vue?.montrer(track.points, vol.alt, sol, s.dist, vol.classes); vue?.route(plan?.points ?? []);
   profil.montrer({ series: s, x: vol.x, classes: vol.classes }, plan?.altitude ?? null); profilVide();
-  $('instant').max = Math.floor(vol.x.at(-1));
+  // Sans heure, le curseur compte des mètres : une flèche avance d'un centième de la trace.
+  const pasCurseur = track.hasTime ? 1 : Math.max(1, Math.ceil(vol.x.at(-1) / 100));
+  $('instant').step = pasCurseur; $('instant').max = track.hasTime ? Math.floor(vol.x.at(-1)) : pasCurseur * 100;
   montrer('legende-prevu', !!plan); montrer('legende-ecart', vol.classes.includes(1)); montrer('legende-trou', vol.classes.includes(2));
   rubriques(r);
 }
@@ -178,6 +180,7 @@ function allerA(x, dt = 0) {
   dernierTexte = t;
   // Pendant un trou GPS, on n'affiche pas de valeurs interpolées.
   const p = s.gap[j] && k > 0 && k < 1 ? { t: s.t[i] + (s.t[j] - s.t[i]) * k } : { t: m(s.t), alt: m(s.alt), agl: hauteurSure(m(s.agl)), gs: m(s.gs), vs: m(s.vs) };
+  if (!vol.track.hasTime) p.distance = instant;
   $('valeurs').textContent = T.instantCourt(p); $('instant').value = instant; $('instant').setAttribute('aria-valuetext', T.instant(p));
 }
 const depuisPointeur = (e) => { const b = $('instant').getBoundingClientRect(); lire(false); marquer(null); allerA(((e.clientX - b.left) / b.width) * vol.x.at(-1)); };
