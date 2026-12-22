@@ -172,3 +172,23 @@ test('Nettoyage : un faux départ de 5 points à 50 km est retiré', () => {
   const pts = volTest(), r = nettoyer(pts.map((p, i) => (i < 5 ? { ...p, lat: p.lat + 0.45 } : p)));
   assert.equal(r.points.length, pts.length - 5); assert.ok(!r.points.some((p) => p.saut)); assert.equal(r.incoherents, 5);
 });
+const csvVol = (nom, f, pts = volTest()) => lireFichier(csv(`${nom},lat,lon`, ...pts.map((p, i) => `${f(p.t - pts[0].t, i)},${p.lat},${p.lon}`)));
+for (const [cas, f] of [['minutes décimales', (t) => t / 60], ['heure Excel', (t) => 0.375 + t / 86400], ['heures décimales', (t) => t / 3600], ['millisecondes à 50 Hz', (t, i) => i * 20]])
+  test(`CSV sans unité, ${cas} : pas d'heures plutôt que des chiffres faux`, () => { const r = csvVol('time', f); assert.ok(codes(r).includes('sansHeure')); assert.equal(r.track.points.length, volTest().length); });
+test('CSV sans unité, numéro de ligne toutes les 5 s : pas d\'heures, tous les points gardés', () => {
+  const pts = volTest().filter((_, i) => i % 5 === 0), r = csvVol('time', (t, i) => i, pts);
+  assert.ok(codes(r).includes('sansHeure')); assert.equal(r.track.points.length, pts.length);
+});
+test('CSV sans unité : un vrai vol en secondes est lu, même avec du bruit à 10 Hz', () => {
+  assert.ok(codes(csvVol('time', (t) => t)).includes('tempsEcoule'));
+  const dix = voler({ depart: D, bruit: 2, pas: 0.1, cibles: [{ ...avancer(D, 0, 8000), h: 300 }] });
+  assert.ok(codes(csvVol('time', (t) => t.toFixed(1), dix)).includes('tempsEcoule'));
+});
+test('CSV : l\'en-tête annonce des secondes, un pas de 60 s est accepté', () => {
+  assert.deepEqual(heures(lireFichier(csv('time (s),lat,lon', '0,47,-1', '60,47.01,-1', '120,47.02,-1'))), [0, 60, 120]);
+});
+test('CSV : date seule et secondes écoulées', () => {
+  const r = lireFichier(csv('Date,Elapsed,lat,lon', '2026-06-01,0,47,-1', '2026-06-01,1,47.0001,-1'));
+  assert.deepEqual(heures(r), [0, 1]); assert.ok(codes(r).includes('tempsEcoule'));
+  assert.ok(codes(lireFichier(csv('Date,Elapsed,lat,lon', '2026-06-01,00:00:00,47,-1', '2026-06-01,00:00:01,47.0001,-1'))).includes('sansHeure'));
+});

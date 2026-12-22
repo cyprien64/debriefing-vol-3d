@@ -206,16 +206,23 @@ function csvPoints(lignes, i, sep, tetes, col, options) {
   }
   const points = [], h = horloge(options.fuseau), rangs = lignes.slice(i + 1).map((l) => couper(l, sep));
   const couple = col.lat === col.lon, inverse = couple && /^(lon|lng)/.test(tetes[col.lat]);
+  const lieu = (c) => {
+    const p = couple ? COUPLE.exec(c[col.lat] || '')?.slice(1).map(Number) : [num(c[col.lat]), num(c[col.lon])];
+    if (!p || p[0] === null || p[1] === null) return null;
+    return inverse ? { lat: p[1], lon: p[0] } : { lat: p[0], lon: p[1] };
+  };
   // Date et heure : une seule colonne, ou deux.
-  const cHeure = col.heure ?? col.t ?? col.date ?? col.ecoule, cDate = col.date === cHeure ? undefined : col.date;
+  const jourSeul = col.date !== undefined && !rangs.some((c) => /\d:\d\d/.test(c[col.date] || ''));
+  const cHeure = col.heure ?? col.t ?? (jourSeul ? col.ecoule : col.date) ?? col.date ?? col.ecoule, cDate = col.date === cHeure ? undefined : col.date;
   const zoneUtc = cHeure !== undefined && /\b(utc|gmt)\b/.test(tetes[cHeure]) ? 'Z' : '';
   const lireDate = lecteurDates(rangs.flatMap((c) => [c[cDate], c[cHeure]]));
-  const ecoule = cHeure === undefined ? 0 : secondesEcoulees(rangs.map((c) => (c[cHeure] || '').trim()).filter(Boolean), tetes[cHeure], num);
+  const ecoule = cHeure === undefined ? 0 : secondesEcoulees(rangs.map((c) => [(c[cHeure] || '').trim(), lieu(c)]).filter(([v, p]) => v && p && valide(p)), tetes[cHeure], num);
   if (ecoule) warnings.push(avis('tempsEcoule'));
   let sansDate = false, avant = -1, jours = 0;
   const lireInstant = (c) => {
     const v = (c[cHeure] || '').trim(), n = num(v);
     if (n !== null && ecoule) return n * ecoule;
+    if (cHeure === col.ecoule) return null;
     if (n !== null) return n > 1e11 ? n / 1000 : n > 1e8 ? n : null; // ms ou s depuis 1970
     const m = /^(?:(\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})(?:[T ]\s*|$))?(?:(\d{1,2}):(\d\d)(?::(\d\d(?:[.,]\d+)?))?\s*([ap]m)?)?\s*(Z|[+-]\d\d(?::?\d\d)?)?$/i.exec(v);
     if (!m || !m[2]) return null;
@@ -233,10 +240,9 @@ function csvPoints(lignes, i, sep, tetes, col, options) {
     return t === null ? null : t + plus;
   };
   for (const c of rangs) {
-    const p = couple ? COUPLE.exec(c[col.lat] || '')?.slice(1).map(Number) : [num(c[col.lat]), num(c[col.lon])];
-    if (!p || p[0] === null || p[1] === null) continue;
-    const [la, lo] = inverse ? [p[1], p[0]] : p, a = col.alt === undefined ? null : num(c[col.alt]);
-    points.push({ t: cHeure === undefined ? null : lireInstant(c), lat: la, lon: lo, alt: a === null ? null : a * facteur });
+    const p = lieu(c), a = col.alt === undefined ? null : num(c[col.alt]);
+    if (!p) continue;
+    points.push({ t: cHeure === undefined ? null : lireInstant(c), ...p, alt: a === null ? null : a * facteur });
   }
   if (sansDate) warnings.push(avis('sansDate'));
   const fuseau = h.demander;
@@ -244,13 +250,24 @@ function csvPoints(lignes, i, sep, tetes, col, options) {
   return { source: 'CSV', points, plan: [], warnings };
 }
 
-// Secondes écoulées depuis un départ : rend le facteur vers les secondes, ou 0 si le doute est permis (HHMMSS, date Excel, millisecondes
-// non annoncées). Il faut des nombres croissants, un début sous une heure et un pas médian de 30 s au plus.
-function secondesEcoulees(cellules, tete, num) {
-  const N = cellules.map(num), facteur = /\b(ms|millis\w*)\b/.test(tete) ? 0.001 : 1;
-  if (N.length < 2 || /\b(min|minutes?|h|hours?)\b/.test(tete) || cellules.some((c) => /^0\d/.test(c)) || N.some((n, i) => n === null || (i && n < N[i - 1]))) return 0;
-  const pas = N.slice(1).map((n, i) => (n - N[i]) * facteur).filter((d) => d > 0).sort((a, b) => a - b);
-  return N[0] >= 0 && N[0] * facteur < 3600 && pas.length && pas[pas.length >> 1] <= 30 ? facteur : 0;
+// Secondes écoulées depuis un départ : rend le facteur vers les secondes, ou 0 si le doute est permis (HHMMSS, date Excel, minutes, numéro de ligne).
+// R : [[texte, { lat, lon }]]. Il faut des nombres croissants et un début sous une heure. Si l'en-tête n'annonce pas l'unité, il faut aussi
+// un pas médian de 30 s au plus et des vitesses d'avion léger.
+const V_LEGER = 120; // m/s : plus prudent que V_MAX, car ici c'est l'unité qui est en doute
+function secondesEcoulees(R, tete, num) {
+  const N = R.map(([v]) => num(v)), facteur = /\b(ms|millis\w*)\b/.test(tete) ? 0.001 : 1, sure = facteur < 1 || /\b(s|secs?|seconds?|secondes?)\b/.test(tete);
+  if (N.length < 2 || /\b(min|minutes?|h|hours?)\b/.test(tete) || R.some(([v]) => /^0\d/.test(v)) || N.some((n, i) => n === null || (i && n < N[i - 1]))) return 0;
+  if (N[0] < 0 || N[0] * facteur >= 3600 || N.at(-1) === N[0]) return 0;
+  if (sure) return facteur;
+  const trie = (v) => v.sort((a, b) => a - b), pas = trie(N.slice(1).map((n, i) => n - N[i]).filter((d) => d > 0));
+  if (pas[pas.length >> 1] > 30) return 0;
+  // Vitesses sur dix points quand la trace est longue : le bruit GPS pèse moins.
+  const k = N.length > 100 ? 10 : 1, P = R.map(([, p]) => p), v = [];
+  let trajet = 0;
+  for (let i = k; i < N.length; i++) if (N[i] > N[i - k]) v.push(distance(P[i - k], P[i]) / (N[i] - N[i - k]));
+  for (let i = k; i < N.length; i += k) trajet += distance(P[i - k], P[i]);
+  const haute = trie(v)[Math.floor(0.95 * (v.length - 1))];
+  return haute > V_LEGER || (haute < 10 && trajet > 3000) ? 0 : 1;
 }
 
 // Dates en AAAA-MM-JJ. Pour 01/06/2026, l'ordre jour/mois est celui qui convient à toutes les dates du fichier ;
