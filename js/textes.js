@@ -25,7 +25,12 @@ export const duree = (s) => {
   const m = Math.round(s / 60);
   return m < 60 ? `${m}${NB}min` : `${Math.floor(m / 60)}${NB}h${NB}${String(m % 60).padStart(2, '0')}`;
 };
-export const heure = (t) => (connu(t) ? new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : null);
+// Fichier sans heure réelle (secondes écoulées) : compterDepuisDebut(t du premier point). À remettre à null à chaque ouverture.
+let debut = null;
+export const compterDepuisDebut = (t0 = null) => { debut = connu(t0) ? t0 : null; };
+export const heure = (t) => (!connu(t) ? null : debut !== null ? `+${duree(Math.max(0, t - debut))}` : new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }));
+// Dans une phrase : « à 11:12 », ou « 12 min après le début ».
+const moment = (t) => (!connu(t) ? null : debut !== null ? `${duree(Math.max(0, t - debut))} après le début` : `à ${heure(t)}`);
 const cap = (d) => `${String(Math.round(d / 10) * 10 % 360 || 360).padStart(3, '0')}°`;
 const cote = (m) => (m > 0 ? 'à droite' : 'à gauche');
 const dessus = (m) => (m > 0 ? 'au-dessus' : 'en dessous');
@@ -62,6 +67,7 @@ export const AVERTISSEMENTS = {
   altitudePression: (d) => `${d?.nombre > 1 ? `${milliers(d.nombre)} points n'ont` : 'Un point n\'a'} pas d'altitude GPS. L'altitude-pression (calage 1013) est utilisée à la place : elle peut être décalée.`,
   altitudeIncoherente: () => 'Par endroits, l\'altitude GPS passe sous le relief. Les hauteurs de ce vol ne sont pas fiables.',
   plusieursRoutes: () => 'Ce fichier contient plusieurs routes. La première est utilisée.',
+  tempsEcoule: () => 'Ce fichier ne donne pas l\'heure réelle. Les temps sont comptés depuis le début de la trace.',
   plusieursVols: (d) => `Ce fichier contient ${d?.nombre > 1 ? d.nombre : 'plusieurs'} vols séparés. Ils sont ouverts ensemble : la durée et la distance portent sur le tout.`,
   plusieursTraces: () => 'Ce fichier contient plusieurs traces. La plus longue est affichée.',
 };
@@ -143,8 +149,8 @@ const CONSTATS = {
 export const constat = (h, r) => {
   const f = CONSTATS[h.kind];
   if (!f || (h.kind === 'pointManque' ? !h.name : !connu(h.value))) return null;
-  const l = connu(h.leg) ? r.legs?.[h.leg] : null, h1 = heure(r.series?.t?.[h.index]), a = connu(h.arrival) ? r.arrivals?.[h.arrival]?.airfield : null;
-  return { titre: f(h.value), detail: [l && (h.kind === 'pointManque' ? h.name : `${l.from} → ${l.to}`), a, h1 && `à ${h1}`].filter(Boolean).join(', ') };
+  const l = connu(h.leg) ? r.legs?.[h.leg] : null, h1 = moment(r.series?.t?.[h.index]), a = connu(h.arrival) ? r.arrivals?.[h.arrival]?.airfield : null;
+  return { titre: f(h.value), detail: [l && (h.kind === 'pointManque' ? h.name : `${l.from} → ${l.to}`), a, h1].filter(Boolean).join(', ') };
 };
 
 // Contrôles : texte exact attendu.
@@ -161,3 +167,7 @@ console.assert(hauteur(-50) === INCOHERENTE && hauteur(-3) === `0${NB}ft` && hau
 console.assert(vent({ ok: true, dirFrom: 270, speed: 0.5, sigma: 1 }).valeur === 'Vent faible' && vent({ ok: true, dirFrom: 270, speed: 7, sigma: 1.5 }).valeur.startsWith('270°'), 'vent faible');
 console.assert(branche({ from: 'LOIN', to: 'NORD', missed: true, missedNames: ['LOIN'] }, 2).temps === 'LOIN : non survolé. Branche non comparée.' && constat({ kind: 'pointManque', value: null, index: null, leg: 0, name: 'LOIN' }, { legs: [{ from: 'LOIN', to: 'NORD' }] }).detail === 'LOIN', 'point manqué');
 console.assert(branche({ from: 'A', to: 'B', duration: 900, gs: 45, stopDuration: 3600 }, 1).temps.endsWith(`escale de 1${NB}h${NB}00 non comptée`) && !branche({ from: 'A', to: 'B', duration: 900, gs: 45, stopDuration: 0 }, 1).temps.includes('escale'), 'escale');
+compterDepuisDebut(100);
+console.assert(heure(820) === `+12${NB}min` && constat({ kind: 'altitudeMax', value: 900, index: 0 }, { series: { t: [820] } }).detail === `12${NB}min après le début`, 'temps écoulé');
+compterDepuisDebut();
+console.assert(/^\d\d:\d\d$/.test(heure(820)) && heure(null) === null, 'retour à l\'heure réelle');

@@ -149,8 +149,19 @@ test('CSV : heure seule, avec passage de minuit et avertissement sans date', () 
   const r = lireFichier(csv('time,lat,lon', '23:59:59,47,-1', '00:00:01,47.0001,-1'), '', utc);
   assert.deepEqual(heures(r), [86399, 86401]); assert.ok(codes(r).includes('sansDate'));
 });
-test('CSV : secondes écoulées, pas prises pour une heure', () => {
-  assert.ok(codes(lireFichier(csv('time,lat,lon', '0,47,-1', '1,47.0001,-1'))).includes('sansHeure'));
+test('CSV : secondes écoulées, avec un avertissement', () => {
+  const f = (nom, ...T) => lireFichier(csv(`${nom},lat,lon`, ...T.map((t, i) => `${t},${47 + i * 1e-4},-1`)));
+  for (const nom of ['time', 'Elapsed (s)', 'Temps', 'secondes']) { const r = f(nom, 100, 101, 102.5); assert.deepEqual(heures(r), [100, 101, 102.5]); assert.ok(codes(r).includes('tempsEcoule')); }
+  assert.deepEqual(heures(f('time (ms)', 0, 1000, 2000)), [0, 1, 2]);
+  assert.ok(avertissement('tempsEcoule'));
+});
+test('CSV : des nombres ambigus ne donnent pas d\'heure', () => {
+  const f = (nom, ...T) => assert.ok(codes(lireFichier(csv(`${nom},lat,lon`, ...T.map((t, i) => `${t},${47 + i * 1e-4},-1`)))).includes('sansHeure'), `${nom} ${T}`);
+  f('time', 0, 1000, 2000); f('time', '000001', '000002', '000003'); f('time', 90000, 90001, 90002); f('time', 46174.375, 46174.376, 46174.377); f('time (min)', 0, 1, 2); f('time', 5, 3, 1); f('time', 0, 0, 0);
+});
+test('CSV : un vrai horodatage passe avant les secondes écoulées', () => {
+  const r = lireFichier(csv('elapsed,timestamp,lat,lon', '0,1780304400,47,-1', '1,1780304401,47.0001,-1'));
+  assert.deepEqual(heures(r), [UTC(9), UTC(9, 0, 1)]); assert.ok(!codes(r).includes('tempsEcoule'));
 });
 test('CSV : latitude et longitude dans une seule colonne', () => {
   const r = lireFichier(csv('Timestamp,UTC,Position,Altitude (ft)', '1780304400,2026-06-01T09:00:00Z,"47.5,-1.5",1000', '1780304401,2026-06-01T09:00:01Z,"47.5001,-1.5",1000'));
@@ -160,4 +171,24 @@ test('CSV : latitude et longitude dans une seule colonne', () => {
 test('Nettoyage : un faux départ de 5 points à 50 km est retiré', () => {
   const pts = volTest(), r = nettoyer(pts.map((p, i) => (i < 5 ? { ...p, lat: p.lat + 0.45 } : p)));
   assert.equal(r.points.length, pts.length - 5); assert.ok(!r.points.some((p) => p.saut)); assert.equal(r.incoherents, 5);
+});
+const csvVol = (nom, f, pts = volTest()) => lireFichier(csv(`${nom},lat,lon`, ...pts.map((p, i) => `${f(p.t - pts[0].t, i)},${p.lat},${p.lon}`)));
+for (const [cas, f] of [['minutes décimales', (t) => t / 60], ['heure Excel', (t) => 0.375 + t / 86400], ['heures décimales', (t) => t / 3600], ['millisecondes à 50 Hz', (t, i) => i * 20]])
+  test(`CSV sans unité, ${cas} : pas d'heures plutôt que des chiffres faux`, () => { const r = csvVol('time', f); assert.ok(codes(r).includes('sansHeure')); assert.equal(r.track.points.length, volTest().length); });
+test('CSV sans unité, numéro de ligne toutes les 5 s : pas d\'heures, tous les points gardés', () => {
+  const pts = volTest().filter((_, i) => i % 5 === 0), r = csvVol('time', (t, i) => i, pts);
+  assert.ok(codes(r).includes('sansHeure')); assert.equal(r.track.points.length, pts.length);
+});
+test('CSV sans unité : un vrai vol en secondes est lu, même avec du bruit à 10 Hz', () => {
+  assert.ok(codes(csvVol('time', (t) => t)).includes('tempsEcoule'));
+  const dix = voler({ depart: D, bruit: 2, pas: 0.1, cibles: [{ ...avancer(D, 0, 8000), h: 300 }] });
+  assert.ok(codes(csvVol('time', (t) => t.toFixed(1), dix)).includes('tempsEcoule'));
+});
+test('CSV : l\'en-tête annonce des secondes, un pas de 60 s est accepté', () => {
+  assert.deepEqual(heures(lireFichier(csv('time (s),lat,lon', '0,47,-1', '60,47.01,-1', '120,47.02,-1'))), [0, 60, 120]);
+});
+test('CSV : date seule et secondes écoulées', () => {
+  const r = lireFichier(csv('Date,Elapsed,lat,lon', '2026-06-01,0,47,-1', '2026-06-01,1,47.0001,-1'));
+  assert.deepEqual(heures(r), [0, 1]); assert.ok(codes(r).includes('tempsEcoule'));
+  assert.ok(codes(lireFichier(csv('Date,Elapsed,lat,lon', '2026-06-01,00:00:00,47,-1', '2026-06-01,00:00:01,47.0001,-1'))).includes('sansHeure'));
 });
